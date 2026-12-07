@@ -373,8 +373,9 @@ func TestExtractTableXML(t *testing.T) {
 		pages, cells, tbl string
 	}{
 		{"1", "머리 A@0,0/1/1000 머리 B@1,0/1/1000 가 1@0,1/1/1000 나 1@1,1/1/1000", "2 2000"},
-		{"2", "머리 A@0,0/1/1000 머리 B@1,0/1/1000 가 1@0,1/2/2000 나 2@1,1/1/1000 나 3@1,2/1/1000 가 4@0,3/1/1000 다 1@1,3/1/1000", "4 4000"},
-		{"3", "머리 A@0,0/1/1000 머리 B@1,0/1/1000 가 4@0,1/1/1000 다 2@1,1/1/1000", "2 2000"},
+		{"2", "머리 A@0,0/1/1000 머리 B@1,0/1/1000 가 1@0,1/2/2000 나 2@1,1/1/1000 나 3@1,2/1/1000 가 4@0,3/1/282 다 1@1,3/1/282", "4 3282"},
+		{"3", "머리 A@0,0/1/1000 머리 B@1,0/1/1000 가 4@0,1/1/282 다 2@1,1/1/282", "2 1282"},
+		{"2,3", "머리 A@0,0/1/1000 머리 B@1,0/1/1000 가 1@0,1/2/2000 나 2@1,1/1/1000 나 3@1,2/1/1000 가 4@0,3/1/1000 다 2@1,3/1/1000", "4 4000"},
 	}
 	for _, tt := range tests {
 		res, err := Extract(src, synthPageMap(), pageList(tt.pages))
@@ -392,6 +393,86 @@ func TestExtractTableXML(t *testing.T) {
 		}
 		if got := m[1] + " " + m[2]; got != tt.tbl {
 			t.Errorf("pages %s: rowCnt and height %s, want %s", tt.pages, got, tt.tbl)
+		}
+	}
+}
+
+// A row with a cut cell goes down to the cell margins, the merged cell over
+// it to the sum of its rows and the table to the sum of the kept rows; rows
+// with no cut cell keep their bytes.
+func TestExtractCutRowHeights(t *testing.T) {
+	ownMargin := strings.Replace(strings.Replace(cell(3, 0, 1, "라 0"), `hasMargin="0"`, `hasMargin="1"`, 1),
+		`top="141" bottom="141"/></hp:tc>`, `top="200" bottom="300"/></hp:tc>`, 1)
+	tbl := table("101", 4, 2,
+		cell(0, 0, 1, "머리 A")+cell(0, 1, 1, "머리 B"),
+		cell(1, 0, 2, "가 1")+cell(1, 1, 1, "나 0", "나 1", "나 2"),
+		cell(2, 1, 1, "나 3"),
+		ownMargin+cell(3, 1, 1, "라 1", "라 2"),
+	)
+	src := synthDocOf(t, []string{"", para(tbl)})
+	pm := &PageMap{Pages: []Page{
+		{Page: 1, Section: 0, Items: []Item{
+			{Kind: KindPara, Para: 0},
+			{Kind: KindTable, Para: 1, RowStart: 0, RowEnd: 4, Cells: []Cell{
+				{Row: 1, Col: 1, ParaFirst: 0, ParaLast: 1}, {Row: 3, Col: 1, ParaFirst: 1, ParaLast: 1}}},
+		}},
+		{Page: 2, Section: 0, Items: []Item{
+			{Kind: KindTable, Para: 1, RowStart: 1, RowEnd: 4, HeaderRows: 1, Cells: []Cell{
+				{Row: 1, Col: 1, ParaFirst: 2, ParaLast: 2}, {Row: 3, Col: 1, ParaFirst: 0, ParaLast: 0}}},
+		}},
+	}}
+	sizeRe := regexp.MustCompile(`<hp:cellAddr colAddr="(\d+)" rowAddr="(\d+)"/><hp:cellSpan colSpan="1" rowSpan="(\d+)"/><hp:cellSz width="20000" height="(\d+)"/>`)
+	rowsOf := func(sec string) (string, []string) {
+		sec = sec[strings.Index(sec, `<hp:tbl id="101"`):]
+		sec = sec[:strings.Index(sec, "</hp:tbl>")]
+		var sizes []string
+		for _, m := range sizeRe.FindAllStringSubmatch(sec, -1) {
+			sizes = append(sizes, fmt.Sprintf("%s,%s/%s/%s", m[1], m[2], m[3], m[4]))
+		}
+		return strings.Join(sizes, " "), strings.Split(sec, "<hp:tr>")[1:]
+	}
+	_, in := readZip(t, src)
+	_, inRows := rowsOf(string(in["Contents/section0.xml"]))
+
+	res, err := Extract(src, pm, []int{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out := readZip(t, res.Data)
+	sec := string(out["Contents/section0.xml"])
+	sizes, outRows := rowsOf(sec)
+	if want := "0,0/1/1000 1,0/1/1000 0,1/2/1282 1,1/1/282 1,2/1/1000 0,3/1/500 1,3/1/500"; sizes != want {
+		t.Errorf("cells\n%s\nwant\n%s", sizes, want)
+	}
+	if m := tblRe.FindStringSubmatch(sec); m == nil || m[1]+" "+m[2] != "4 2782" {
+		t.Errorf("rowCnt and height %v, want 4 2782", m)
+	}
+	if len(outRows) != 4 {
+		t.Fatalf("%d rows, want 4", len(outRows))
+	}
+	for _, r := range []int{0, 2} {
+		if outRows[r] != inRows[r] {
+			t.Errorf("row %d changed:\n%s\nwas\n%s", r, outRows[r], inRows[r])
+		}
+	}
+	for _, r := range []int{1, 3} {
+		if outRows[r] == inRows[r] {
+			t.Errorf("row %d not changed", r)
+		}
+	}
+
+	// A table higher than its rows keeps the ratio; one lower than its rows,
+	// as Hancom Office writes some tables that run over pages, takes the
+	// sum of the kept rows and is never raised.
+	for _, tt := range []struct{ sz, want string }{{"8000", "5564"}, {"3000", "2782"}, {"2000", "2000"}} {
+		src := synthDocOf(t, []string{"", para(strings.Replace(tbl, `height="4000" heightRelTo`, `height="`+tt.sz+`" heightRelTo`, 1))})
+		res, err := Extract(src, pm, []int{1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, out := readZip(t, res.Data)
+		if m := tblRe.FindStringSubmatch(string(out["Contents/section0.xml"])); m == nil || m[2] != tt.want {
+			t.Errorf("table height %s: got %v, want %s", tt.sz, m, tt.want)
 		}
 	}
 }

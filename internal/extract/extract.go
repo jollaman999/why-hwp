@@ -355,6 +355,9 @@ type tcell struct {
 	addr, span, sz    *node
 	height            int
 	hasHeight         bool
+	margin            int   // top and bottom margins: the cell's own, or the table's
+	rows              []int // the rows kept of those the cell spans
+	cut               bool  // paragraphs of the cell were removed
 }
 
 // cutTable keeps the rows that items put on the chosen pages, and of a
@@ -387,6 +390,7 @@ func cutTable(t *node, items []*Item, res *Result) (bool, error) {
 		}
 	}
 
+	tblMargin := marginOf(t.child("inMargin"))
 	var cells []*tcell
 	for r, tr := range trs {
 		for _, tc := range tr.children("tc") {
@@ -410,6 +414,10 @@ func cutTable(t *node, items []*Item, res *Result) (bool, error) {
 			if c.sz != nil {
 				c.height, c.hasHeight = c.sz.getInt("height")
 			}
+			c.margin = tblMargin
+			if tc.get("hasMargin") == "1" {
+				c.margin = marginOf(tc.child("cellMargin"))
+			}
 			cells = append(cells, c)
 		}
 	}
@@ -424,6 +432,7 @@ func cutTable(t *node, items []*Item, res *Result) (bool, error) {
 				rows = append(rows, r)
 			}
 		}
+		c.rows = rows
 		if len(rows) == 0 {
 			c.n.remove()
 			continue
@@ -440,14 +449,13 @@ func cutTable(t *node, items []*Item, res *Result) (bool, error) {
 		if len(rows) != c.rowSpan {
 			c.span.setAttr("rowSpan", strconv.Itoa(len(rows)))
 			changed = true
-			if h, ok := sumRows(rowH, known, rows); ok && c.sz != nil && c.hasHeight {
-				c.sz.setAttr("height", strconv.Itoa(h))
-			}
 		}
 		if cutCell(c, items, res) {
+			c.cut = true
 			changed = true
 		}
 	}
+	newH, newKnown, shrunk := fitHeights(cells, rowH, known)
 	for r, ns := range moved {
 		tr := trs[r]
 		order := append([]*node{}, tr.kids...)
@@ -468,24 +476,94 @@ func cutTable(t *node, items []*Item, res *Result) (bool, error) {
 		res.Tables++
 		res.Rows += removedRows
 		t.setAttr("rowCnt", strconv.Itoa(kept))
-		if sz := t.child("sz"); sz != nil {
-			if h, ok := sz.getInt("height"); ok {
-				var all, keptRows []int
-				for r := 0; r < nRows; r++ {
-					all = append(all, r)
-					if keepRow[r] {
-						keptRows = append(keptRows, r)
-					}
+	}
+	if sz := t.child("sz"); sz != nil && (removedRows > 0 || shrunk) {
+		if h, ok := sz.getInt("height"); ok {
+			var all, keptRows []int
+			for r := 0; r < nRows; r++ {
+				all = append(all, r)
+				if keepRow[r] {
+					keptRows = append(keptRows, r)
 				}
-				sumAll, ok1 := sumRows(rowH, known, all)
-				sumKept, ok2 := sumRows(rowH, known, keptRows)
-				if ok1 && ok2 && sumAll > 0 {
-					sz.setAttr("height", strconv.Itoa(int((int64(h)*int64(sumKept)+int64(sumAll)/2)/int64(sumAll))))
+			}
+			sumAll, ok1 := sumRows(rowH, known, all)
+			sumKept, ok2 := sumRows(newH, newKnown, keptRows)
+			if ok1 && ok2 {
+				v := sumKept
+				if sumAll > 0 && h >= sumAll {
+					v = int((int64(h)*int64(sumKept) + int64(sumAll)/2) / int64(sumAll))
 				}
+				sz.setAttr("height", strconv.Itoa(min(v, h)))
 			}
 		}
 	}
 	return changed, nil
+}
+
+func marginOf(m *node) int {
+	if m == nil {
+		return 0
+	}
+	top, _ := m.getInt("top")
+	bottom, _ := m.getInt("bottom")
+	return top + bottom
+}
+
+// fitHeights sets the cell heights after rows and cell paragraphs go, and
+// returns the new row heights and whether a row got lower. Hancom Office
+// takes a cell height as the least height of the cell and grows it to its
+// content, so a cut cell that kept its height would keep the space of the
+// removed paragraphs as empty table frame. A row with a cut cell that now
+// spans that row alone goes down to the largest top and bottom margins of
+// the cells in it, the height Hancom gives a cell with no lines, and so do
+// those cells. A merged cell that still spans more than one row does not
+// lower its rows: it gets the sum of their heights, as does a merged cell
+// that lost rows. A height is never raised to the margins.
+func fitHeights(cells []*tcell, rowH []int, known []bool) ([]int, []bool, bool) {
+	h := append([]int(nil), rowH...)
+	k := append([]bool(nil), known...)
+	low := map[int]int{}
+	for _, c := range cells {
+		if c.cut && len(c.rows) == 1 {
+			low[c.rows[0]] = 0
+		}
+	}
+	for _, c := range cells {
+		if len(c.rows) != 1 {
+			continue
+		}
+		if m, ok := low[c.rows[0]]; ok && c.margin > m {
+			low[c.rows[0]] = c.margin
+		}
+	}
+	lowered := map[int]bool{}
+	for r, m := range low {
+		if !k[r] || m < h[r] {
+			h[r], k[r] = m, true
+			lowered[r] = true
+		}
+	}
+	for _, c := range cells {
+		if len(c.rows) == 0 || c.sz == nil || !c.hasHeight {
+			continue
+		}
+		if len(c.rows) == 1 && lowered[c.rows[0]] {
+			if h[c.rows[0]] < c.height {
+				c.sz.setAttr("height", strconv.Itoa(h[c.rows[0]]))
+			}
+			continue
+		}
+		spansLowered := false
+		for _, r := range c.rows {
+			spansLowered = spansLowered || lowered[r]
+		}
+		if len(c.rows) != c.rowSpan || spansLowered {
+			if s, ok := sumRows(h, k, c.rows); ok {
+				c.sz.setAttr("height", strconv.Itoa(s))
+			}
+		}
+	}
+	return h, k, len(lowered) > 0
 }
 
 func colOf(n *node) int {
