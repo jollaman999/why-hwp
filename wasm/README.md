@@ -41,6 +41,7 @@ Exit codes: 0 success, 1 failure (one line on stderr), 2 usage.
 | `convert --to hwp\|hwpx\|pdf\|txt --in <file> --out <file>` | Converts. PDF fonts come from `/fonts` and the `RHWP_FONT_PATH` folders |
 | `font-plan --in <file>` | Prints the fonts the document needs that neither `/fonts` nor the `RHWP_FONT_PATH` folders have, plus the PDF fallback font below when it is needed: `[{"url":..., "sha256":... or null}]` |
 | `font-install --url <url> --file <file>` | Checks a downloaded font against rhwp's font ledger (or the Tinos files below) and stores it in `/fonts` |
+| `pagemap --in <file>` | Prints what each page holds, laid out as for `render`: `{"pages":[{"page":1,"section":0,"items":[...]}]}`. An item is a body paragraph (`{"kind":"para","para":n}`, with `"partial":true` when only some of its lines are on the page), a table (`"kind":"table"` with `para`, `control`, rows `row_start` to `row_end` (excluded), the `header_rows` repeated above them and the `cells` cut on the page with the cell paragraphs `para_first` to `para_last` shown there, or `"empty":true` with both 0 when none of the cell's lines is on the page) or another object (`{"kind":"other","para":n}`). Needs the same mounts as `convert` to PDF |
 | `svg2png --in <svg> --out <png> --width <px> --height <px> [--font <file> ...]` | Draws the SVG on white at that size, with only the given fonts |
 | `version` | `why-hwp-engine <version> rhwp <commit> resvg <version>` |
 
@@ -297,7 +298,7 @@ deleted text not joined to the text around it, and HWP to HWPX to HWP keeps the
 (`secPr/@memoShapeIDRef`) into the HWP section definition at byte 30, is gone
 since rhwp v0.9.1, which writes it there itself (rhwp commit d7873c65b).
 
-`patches/rhwp-ztrackchange5.patch`, applied last, pairs an HWPX `fieldEnd`
+`patches/rhwp-ztrackchange5.patch`, applied after the other change-tracking patches, pairs an HWPX `fieldEnd`
 with the open `fieldBegin` whose id is its `beginIDRef`. It closed the last
 open one, so in the HWPX Hancom Office saves from the 229-change sample, where
 memo 1 and memo 3 begin in the same paragraph and memo 1 ends there, the end
@@ -534,6 +535,22 @@ On Windows and with the Windows font folder only el-school.hwp changes: its
 `►` (the Haansoft Batang program U+F02FC, 0.5 em) was 14.05 pt wide and is now
 7.21 pt, where Hancom Office's is 7.03 pt. The reference has another code
 point there, so the verdict does not count it either way.
+
+## Page map patch
+
+`patches/rhwp-zzpagemap1.patch`, applied after every other patch, adds
+`DocumentCore::page_map` for the `pagemap` command. It only reads the
+pagination result and changes nothing rendering reads, so the pages `render`
+draws stay the same.
+
+| What | From |
+|------|------|
+| Body paragraphs | `FullParagraph` and `PartialParagraph` items; paragraphs rhwp keeps outside the column items (text beside a table, hidden empty lines) go to the page `dump-pages` gives them |
+| Table rows | `Table` (every row) and `PartialTable` (`start_row` to `end_row`); `header_rows` counts the leading header rows rhwp repeats above a continuation |
+| Cell paragraphs of a cut cell | `start_cut`/`end_cut` count content units (lines and nested table rows) of each cell, not paragraphs. The patch turns them into cell paragraphs with rhwp's own `partial_table_cell_probe_plan`, which computes the cut window with the same formula as the renderer, after building the page tree so the units are those rendering used. A paragraph with a cut line is given whole |
+| Marked empty | A cell of one row whose cut window holds no unit on the page, such as a short cell drawn whole before the break of its row: `why_hwp_partial_cell_window`, appended to `table_partial.rs`, takes the steps of `partial_table_cell_probe_plan` to get the window |
+| Given whole | A rowspan cell across the cut, a cell the cut window cannot be read for otherwise, and every cell of a fragment whose rows are those of a table inside a transparent 1x1 wrapper (`row_cursor_is_nested`) |
+| Left out | Endnotes (their paragraphs are not body paragraphs; the note belongs to the paragraph that holds it) and footnotes |
 
 ## Font supply patch
 

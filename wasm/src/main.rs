@@ -7,6 +7,7 @@
 mod args;
 mod convert;
 mod fonts;
+mod pagemap;
 mod render;
 mod svg2png;
 mod track;
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: why-hwp-engine <command> [options]
   convert --to hwp|hwpx|pdf|txt --in <file> --out <file>
   font-plan --in <file>
   font-install --url <url> --file <file>
+  pagemap --in <file>
   render --in <file> --out <dir> --dpi <n> [--page <n> ...]
   svg2png --in <svg> --out <png> --width <px> --height <px> [--font <file> ...]
   track-count --in <file>
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
         "convert" => convert::run(&args),
         "font-plan" => fonts::plan(&args),
         "font-install" => fonts::install(&args),
+        "pagemap" => pagemap::run(&args),
         "render" => render::run(&args),
         "svg2png" => svg2png::run(&args),
         "track-count" => track::run(&args),
