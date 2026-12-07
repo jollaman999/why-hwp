@@ -49,7 +49,7 @@ func TestHelp(t *testing.T) {
 	if code := run([]string{"help"}, &out, &errOut); code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
-	for _, name := range []string{"info", "text", "apply", "svg2png", "svgfont", "svgcheck", "verify", "convert", "render", "version"} {
+	for _, name := range []string{"info", "text", "apply", "svg2png", "svgfont", "svgcheck", "verify", "convert", "extract", "render", "version"} {
 		if !strings.Contains(out.String(), "  "+name+" ") {
 			t.Errorf("usage does not list %q:\n%s", name, out.String())
 		}
@@ -140,6 +140,7 @@ func TestMsysPathArgsKeepsInput(t *testing.T) {
 var nonPathStringFlags = map[string][]string{
 	"apply":    {"author", "date"},
 	"convert":  {"to", "engine"},
+	"extract":  {"pages"},
 	"info":     {"format", "view"},
 	"render":   {"pages"},
 	"svgcheck": {"format"},

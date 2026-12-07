@@ -77,6 +77,7 @@ type argFlags struct {
 var commandArgFlags = map[string]argFlags{
 	"apply":    {paths: []string{"spec", "o"}, bools: []string{"no-track", "force"}},
 	"convert":  {paths: []string{"o"}, bools: []string{"force"}},
+	"extract":  {paths: []string{"o"}, bools: []string{"force"}},
 	"info":     {},
 	"render":   {paths: []string{"o"}, bools: []string{"force"}},
 	"svg2png":  {paths: []string{"o"}, bools: []string{"trim"}},

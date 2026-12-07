@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jollaman999/why-hwp/internal/engine"
+	"github.com/jollaman999/why-hwp/internal/extract"
+)
+
+func init() {
+	register("extract", "Copy chosen pages into a new HWPX", runExtract)
+}
+
+// pageMap returns the page map of a document as the built-in engine lays
+// it out. Tests replace it.
+var pageMap = func(ctx context.Context, in string) (*extract.PageMap, error) {
+	return nil, errors.New("the built-in engine has no page map command")
+}
+
+func runExtract(args []string, stdout, stderr io.Writer) int {
+	fset := newFlagSet("extract", flag.ContinueOnError)
+	fset.SetOutput(stderr)
+	pagesFlag := fset.String("pages", "", "pages to keep, such as 1-3 or 1,4,7-9 (required)")
+	out := fset.String("o", "", "output .hwpx path (required)")
+	timeout := fset.Duration("timeout", 10*time.Minute, "time limit for the engine, including its first compile")
+	force := fset.Bool("force", false, "overwrite an existing output file")
+	fset.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: why-hwp extract -pages 1-3,7 -o out.hwpx [-timeout 10m] [-force] <in.hwpx|in.hwp>")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "Writes a copy of the document that holds only the chosen pages, numbered as")
+		fmt.Fprintln(stderr, "'why-hwp render' numbers them. Paragraphs, table rows and the paragraphs of")
+		fmt.Fprintln(stderr, "split cells that no chosen page shows are removed without tracked changes;")
+		fmt.Fprintln(stderr, "a paragraph that starts or ends on a chosen page is kept whole. A section")
+		fmt.Fprintln(stderr, "with no chosen page is removed. An .hwp input is converted to HWPX with the")
+		fmt.Fprintln(stderr, "built-in engine first. The output is always .hwpx.")
+		fmt.Fprintln(stderr)
+		fset.PrintDefaults()
+	}
+	if err := fset.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fset.NArg() != 1 {
+		fset.Usage()
+		return 2
+	}
+	in := fset.Arg(0)
+	fail := func(code int, format string, a ...any) int {
+		fmt.Fprintf(stderr, "why-hwp extract: "+format+"\n", a...)
+		return code
+	}
+	isHWP := false
+	switch strings.ToLower(filepath.Ext(in)) {
+	case ".hwpx":
+	case ".hwp":
+		isHWP = true
+	default:
+		return fail(2, "unsupported input %q (want .hwpx or .hwp)", filepath.Ext(in))
+	}
+	if *pagesFlag == "" || *out == "" {
+		return fail(2, "-pages and -o are required")
+	}
+	pages, err := parsePages(*pagesFlag)
+	if err != nil {
+		return fail(2, "-pages: %v", err)
+	}
+	if strings.ToLower(filepath.Ext(*out)) != ".hwpx" {
+		return fail(2, "output must be a .hwpx file: %s", *out)
+	}
+	if *timeout <= 0 {
+		return fail(2, "-timeout must be positive")
+	}
+	if same, err := samePath(in, *out); err != nil {
+		return fail(1, "%v", err)
+	} else if same {
+		return fail(2, "output %s is the input file; write to a new file", *out)
+	}
+	if _, err := os.Stat(*out); err == nil && !*force {
+		return fail(2, "%s already exists (use -force to overwrite)", *out)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail(1, "%v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	timedOut := func(err error) error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("the engine did not finish within %s (raise -timeout)", *timeout)
+		}
+		return err
+	}
+	pm, err := pageMap(ctx, in)
+	if err != nil {
+		return fail(1, "%s: page map: %v", in, timedOut(err))
+	}
+	src := in
+	if isHWP {
+		tmp, err := os.MkdirTemp("", "why-hwp-extract-")
+		if err != nil {
+			return fail(1, "%v", err)
+		}
+		defer os.RemoveAll(tmp)
+		src = filepath.Join(tmp, "input.hwpx")
+		if err := engine.Convert(ctx, in, src, "hwpx"); err != nil {
+			return fail(1, "%s: convert to HWPX: %v", in, timedOut(err))
+		}
+		fmt.Fprintf(stderr, "why-hwp extract: converted %s to HWPX with the built-in engine; the conversion can lose parts of the document\n", in)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fail(1, "%v", err)
+	}
+	res, err := extract.Extract(data, pm, pages)
+	if err != nil {
+		return fail(1, "%s: %v", in, err)
+	}
+	if err := writeFileAtomic(*out, res.Data); err != nil {
+		return fail(1, "%v", err)
+	}
+	fmt.Fprintf(stdout, "%s: %d of %d pages, %d sections, %d paragraphs, %d tables cut (%d rows removed), %d cell paragraphs removed",
+		*out, res.Pages, len(pm.Pages), res.Sections, res.Paras, res.Tables, res.Rows, res.CellParas)
+	if res.Unpaired > 0 {
+		fmt.Fprintf(stdout, ", %d field or tracked-change ends removed with their other end", res.Unpaired)
+	}
+	fmt.Fprintln(stdout)
+	return 0
+}
