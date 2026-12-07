@@ -1,5 +1,5 @@
 # rhwp equation and line-end fixes for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh and
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and
 # wasm/patches/rhwp-layout.patch, rhwp-layout2.patch, rhwp-layout3.patch and
 # rhwp-layout4.patch; apply this after rhwp-layout4.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
@@ -31,10 +31,10 @@
 #   svg_render.rs, pdf.rs, layout/paragraph_layout.rs and
 #   layout/text_measurement.rs cover these changes.
 diff --git a/src/document_core/queries/rendering.rs b/src/document_core/queries/rendering.rs
-index 0713a8f212..62cb5e9c3a 100644
+index fdf92b57f4..9214868663 100644
 --- a/src/document_core/queries/rendering.rs
 +++ b/src/document_core/queries/rendering.rs
-@@ -1949 +1949,5 @@ impl DocumentCore {
+@@ -2022 +2022,5 @@ impl DocumentCore {
 -            svg_pages.push(self.render_layer_tree_svg(&tree)?);
 +            svg_pages.push(
 +                crate::renderer::equation::svg_render::with_structure_glyph_hints(|| {
@@ -74,7 +74,7 @@ index 6aa0fe3e71..3c45137a17 100644
 +}
 +
 diff --git a/src/renderer/equation/font_frame_metrics.rs b/src/renderer/equation/font_frame_metrics.rs
-index 87bdd4b546..a6734ca278 100644
+index d601595231..3bf1795279 100644
 --- a/src/renderer/equation/font_frame_metrics.rs
 +++ b/src/renderer/equation/font_frame_metrics.rs
 @@ -99,0 +100,17 @@ pub(super) fn for_size_at_dpi(fs: f64, dpi: f64) -> Option<FontFrameMetrics> {
@@ -95,7 +95,7 @@ index 87bdd4b546..a6734ca278 100644
 +    (line * 2.0 + fs * 0.3, line + fs * 0.15 + fs * 0.36)
 +}
 +
-@@ -229,0 +247,24 @@ pub(super) fn roman_at_dpi(fs: f64, dpi: f64, accent: bool) -> Option<(f64, f64)
+@@ -263,0 +281,24 @@ pub(super) fn roman_at_dpi(fs: f64, dpi: f64, accent: bool) -> Option<(f64, f64)
 +
 +#[cfg(test)]
 +mod tests {
@@ -121,10 +121,10 @@ index 87bdd4b546..a6734ca278 100644
 +    }
 +}
 diff --git a/src/renderer/equation/layout.rs b/src/renderer/equation/layout.rs
-index 77826d89de..f1baed37b3 100644
+index c654c1b0f9..69757c34ef 100644
 --- a/src/renderer/equation/layout.rs
 +++ b/src/renderer/equation/layout.rs
-@@ -1261,0 +1262,126 @@ mod tests {
+@@ -1323,0 +1324,126 @@ mod tests {
 +
 +    fn hyhwpeq_layout(script: &str, base_unit: i32) -> LayoutBox {
 +        let dpi = crate::renderer::DEFAULT_DPI;
@@ -1048,10 +1048,10 @@ index 6c44526b1b..b436d7aa1b 100644
 +    (reference.len() == outline.len() && (ax - bx).abs() < 1e-9).then_some(by - ay)
 +}
 diff --git a/src/renderer/layout/paragraph_layout.rs b/src/renderer/layout/paragraph_layout.rs
-index adaae5f227..f8984acf01 100755
+index f265d47f93..c014307838 100755
 --- a/src/renderer/layout/paragraph_layout.rs
 +++ b/src/renderer/layout/paragraph_layout.rs
-@@ -1505,0 +1506,19 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1600,0 +1601,19 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 +) -> f64 {
 +    trailing_blank_width_after_last_inline_object(
 +        line,
@@ -1071,24 +1071,24 @@ index adaae5f227..f8984acf01 100755
 +    stop_on_underline: bool,
 +    _measure_width: fn(&str, &TextStyle) -> f64,
 +    ideographic_space: bool,
-@@ -1524 +1543,2 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1619 +1638,2 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 -        let mut trailing_spaces = effective_text_for_metrics(run)
 +        let run_text = effective_text_for_metrics(run);
 +        let mut trailing_spaces = run_text
-@@ -1527 +1547 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1622 +1642 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 -            .take_while(|c| *c == ' ')
 +            .take_while(|c| *c == ' ' || (ideographic_space && *c == '\u{3000}'))
-@@ -1542 +1562,3 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1637 +1657,3 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 -        width += estimate_text_width_exact(&" ".repeat(trailing_spaces), &ts);
 +        let tail_start = run_text.chars().count() - trailing_spaces;
 +        let tail: String = run_text.chars().skip(tail_start).collect();
 +        width += estimate_text_width_exact(&tail, &ts);
-@@ -8147 +8169 @@ impl LayoutEngine {
+@@ -8763 +8785 @@ impl LayoutEngine {
 -                    trailing_space_width_after_last_inline_object(
 +                    trailing_blank_width_after_last_inline_object(
-@@ -8157,0 +8180 @@ impl LayoutEngine {
+@@ -8773,0 +8796 @@ impl LayoutEngine {
 +                        right_align_excludes_trailing_ws,
-@@ -13038,0 +13062,70 @@ mod trailing_tac_width_tests {
+@@ -13681,0 +13705,70 @@ mod trailing_tac_width_tests {
 +#[cfg(test)]
 +mod trailing_ideographic_space_tests {
 +    use super::{
@@ -1160,14 +1160,14 @@ index adaae5f227..f8984acf01 100755
 +}
 +
 diff --git a/src/renderer/layout/text_measurement.rs b/src/renderer/layout/text_measurement.rs
-index ecc5ef6982..84a8c905cb 100644
+index 3bdc3cba8a..07b4abe9f8 100644
 --- a/src/renderer/layout/text_measurement.rs
 +++ b/src/renderer/layout/text_measurement.rs
-@@ -2585,0 +2586,3 @@ fn char_width_decision_with_hft_tracking<'a>(
+@@ -2821,0 +2822,3 @@ fn measure_scalar_advance<'a>(
 +            // 한컴 Print의 HFT 한양중고딕·한양신명조에서 U+2013·U+2265·「」도 전각으로 전진한다.
 +            || (style.source_font_is_hft
 +                && matches!(c, '\u{2013}' | '\u{2265}' | '\u{300C}' | '\u{300D}'))
-@@ -4192,0 +4196,22 @@ mod tests {
+@@ -4470,0 +4474,22 @@ mod tests {
 +    #[test]
 +    fn hft_fallback_advances_ks_symbols_fullwidth() {
 +        let m = EmbeddedTextMeasurer;
@@ -1191,10 +1191,10 @@ index ecc5ef6982..84a8c905cb 100644
 +    }
 +
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index 58a5a0dd92..41c95eb7e2 100644
+index 6ab0e21f79..d00c7f5d16 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -1864,0 +1865,52 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -2008,0 +2009,52 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 +/// Equation structures that Hancom Office paints with HyhwpEQ glyphs arrive
 +/// as `<g data-hyhwpeq="...">` groups around the paths that draw them. Paint
 +/// the glyphs when the font database holds the face; otherwise drop the group
@@ -1247,14 +1247,14 @@ index 58a5a0dd92..41c95eb7e2 100644
 +    std::borrow::Cow::Owned(out)
 +}
 +
-@@ -2533,0 +2586,6 @@ where
+@@ -2776,0 +2829,6 @@ where
 +        let structure_svg = apply_hancom_equation_structure_glyphs(
 +            svg,
 +            !missing_equation_families
 +                .contains(&crate::renderer::equation::hancom_glyphs::FONT_FAMILY),
 +        );
 +        let svg: &str = &structure_svg;
-@@ -2975,0 +3034,58 @@ mod tests {
+@@ -3384,0 +3443,58 @@ mod tests {
 +    #[test]
 +    fn equation_structure_glyphs_are_painted_only_with_the_hancom_face() {
 +        let path = "<line x1=\"1.00\" y1=\"2.00\" x2=\"16.00\" y2=\"2.00\" stroke=\"#102030\" stroke-width=\"0.40\"/>\n";
@@ -1314,10 +1314,10 @@ index 58a5a0dd92..41c95eb7e2 100644
 +    }
 +
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index 8f5238375c..c1f795def2 100644
+index e52c567fba..6364cc4572 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -1138 +1138,4 @@ impl SvgRenderer {
+@@ -1293 +1293,4 @@ impl SvgRenderer {
 -                self.output.push_str(&eq.svg_content);
 +                match super::equation::svg_render::structure_glyph_fragment(eq) {
 +                    Some(fragment) => self.output.push_str(&fragment),

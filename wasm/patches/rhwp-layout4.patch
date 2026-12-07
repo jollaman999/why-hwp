@@ -1,12 +1,13 @@
 # rhwp script, width and PDF sheet fixes for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh and
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and
 # wasm/patches/rhwp-layout.patch, rhwp-layout2.patch and rhwp-layout3.patch;
 # apply this after rhwp-layout3.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
 #
-# - script_metrics.rs: superscript and subscript size and shift use the Hangul
-#   2024 rule (0.64 em size, 0.44 em up, 0.12 em down) for every document but
-#   HWP 3.0 ones, which keep the older rule.
+# - script_metrics.rs: tests that superscript and subscript size and shift use
+#   the Hangul 2024 rule (0.64 em size, 0.44 em up, 0.12 em down) for every
+#   document but HWP 3.0 ones, which keep the older rule. Since rhwp v0.9.2 rhwp
+#   does this itself for HWP5 and HWPX documents.
 # - layout/text_measurement.rs: a bold HFT character outside ASCII that is
 #   measured with a known original-font width also takes the HFT bold advance
 #   (bold HCI Poppy U+00B7). ASCII keeps its plain advance, as bold HCI Poppy
@@ -18,7 +19,8 @@
 #   whose print method is 4 (2 pages per sheet) and whose pages are all A4
 #   portrait exports to PDF with two pages side by side on a landscape sheet,
 #   scaled by 0.71, the left page at x 0, the right one at half the sheet width,
-#   both at the top. Links and named destinations move with their page.
+#   both at the top. Links, named destinations and outline entries move with
+#   their page.
 # - font_paths.rs, native_webfonts.rs: the supply check counts host font
 #   folders against the Skia catalog's file limits only when that catalog is
 #   built; without Skia it checks the supplied fonts alone, so a large host
@@ -31,17 +33,14 @@
 #   font_paths.rs, pdf.rs, document_core/queries/rendering.rs and svg/tests.rs
 #   cover these changes.
 diff --git a/src/document_core/queries/rendering.rs b/src/document_core/queries/rendering.rs
-index 7511f88343..0713a8f212 100644
+index b8b2ba7891..fdf92b57f4 100644
 --- a/src/document_core/queries/rendering.rs
 +++ b/src/document_core/queries/rendering.rs
-@@ -1958 +1958 @@ impl DocumentCore {
--        crate::renderer::pdf::svgs_to_pdf_with_annotations(
-+        crate::renderer::pdf::svgs_to_pdf_with_annotations_and_layout(
-@@ -1962,0 +1963,3 @@ impl DocumentCore {
+@@ -2032,0 +2033,3 @@ impl DocumentCore {
 +            crate::renderer::pdf::PdfSheetLayout::from_print_method(
 +                self.document.doc_info.print_method,
 +            ),
-@@ -10943,0 +10947,41 @@ mod tests {
+@@ -11249,0 +11253,41 @@ mod tests {
 +
 +    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 +    #[test]
@@ -84,20 +83,20 @@ index 7511f88343..0713a8f212 100644
 +        assert_eq!(sheet_sizes(&core), vec![(height, width); 2]);
 +    }
 diff --git a/src/model/document.rs b/src/model/document.rs
-index c770fec1e1..7b22664148 100644
+index a59a616fb6..f2f8972762 100644
 --- a/src/model/document.rs
 +++ b/src/model/document.rs
-@@ -242,0 +243,2 @@ pub struct DocInfo {
+@@ -258,0 +259,2 @@ pub struct DocInfo {
 +    /// 예외: PDF 내보내기는 값 4(2쪽 모아 찍기)이고 모든 쪽이 A4 세로이면 한 장에 두 쪽을
 +    /// 놓는다(`renderer::pdf::PdfSheetLayout`). SVG·PNG 출력과 그 밖의 값은 위와 같다.
-@@ -315 +317 @@ pub const HWP5_DOC_DATA_KEY_PRINT_METHOD: u32 = 0x0006_4006;
+@@ -331 +333 @@ pub const HWP5_DOC_DATA_KEY_PRINT_METHOD: u32 = 0x0006_4006;
 -/// | **4** | **2쪽 841×595 가로** | 4쪽 세로 |
 +/// | **4** | **2쪽 841×595 가로** | 4쪽 세로 (PDF 는 A4 세로 문서면 2쪽 가로) |
 diff --git a/src/renderer/font_metrics_data.rs b/src/renderer/font_metrics_data.rs
-index 6d975bd15b..cf1ebcc086 100644
+index 9330fa50cc..33a95d4677 100644
 --- a/src/renderer/font_metrics_data.rs
 +++ b/src/renderer/font_metrics_data.rs
-@@ -728,0 +729,30 @@ mod tests {
+@@ -872,0 +873,30 @@ mod tests {
 +    #[test]
 +    fn pilgi_hft_right_quote_keeps_original_program_advance() {
 +        assert_eq!(
@@ -129,10 +128,10 @@ index 6d975bd15b..cf1ebcc086 100644
 +    }
 +
 diff --git a/src/renderer/font_metrics_overlays.rs b/src/renderer/font_metrics_overlays.rs
-index 4ff206578b..6bd700d5d7 100644
+index bb6ca3e4f8..3ed177b8c7 100644
 --- a/src/renderer/font_metrics_overlays.rs
 +++ b/src/renderer/font_metrics_overlays.rs
-@@ -98,0 +99,12 @@ static ORIGINAL_GLYPH_METRICS: &[OriginalGlyphMetric] = &[
+@@ -113,0 +114,12 @@ static ORIGINAL_GLYPH_METRICS: &[OriginalGlyphMetric] = &[
 +    // fdi-2025q2 한컴2024 Print 3쪽 T9(Type3): ToUnicode 2019, Widths 500,
 +    // FontMatrix.001. 16pt·장평 80%·자간 -8%에서 다음 원점이 49단위(600dpi)
 +    // 뒤이고 0.5em × 0.8 × 0.92와 같다. 같은 런의 숫자는 대체 TrueType으로
@@ -146,10 +145,10 @@ index 4ff206578b..6bd700d5d7 100644
 +        em_units: 1000,
 +    },
 diff --git a/src/renderer/font_metrics_technical_symbols.rs b/src/renderer/font_metrics_technical_symbols.rs
-index f239dadde4..a6256cc9dd 100644
+index 37269702da..e975c760a5 100644
 --- a/src/renderer/font_metrics_technical_symbols.rs
 +++ b/src/renderer/font_metrics_technical_symbols.rs
-@@ -84,0 +85,10 @@ fn verified_technical_symbol_entry(metric: &FontMetric, ch: char) -> Option<(boo
+@@ -90,0 +91,10 @@ fn verified_technical_symbol_entry(metric: &FontMetric, ch: char) -> Option<(boo
 +    // malgun.ttf 7a183cf1…192f(Malgun Gothic Regular)의 Arrows cmap/hmtx:
 +    // U+2190..U+2199, U+21D2, U+21D4만 있고 모두 1946/2048em이다.
 +    // fdi-2025q2 한컴 2024 Print 2쪽은 10pt·자간 -12% `→`를 전각이 아닌 이 폭으로 놓는다.
@@ -183,10 +182,10 @@ index a0f066751e..984d2b6307 100644
 +        );
 +    }
 diff --git a/src/renderer/layout/text_measurement.rs b/src/renderer/layout/text_measurement.rs
-index 82a77bdbc7..ecc5ef6982 100644
+index be6f696361..3bdc3cba8a 100644
 --- a/src/renderer/layout/text_measurement.rs
 +++ b/src/renderer/layout/text_measurement.rs
-@@ -2765,0 +2766,20 @@ fn char_width_decision_with_hft_tracking<'a>(
+@@ -3020,0 +3021,20 @@ fn measure_scalar_advance<'a>(
 +                // 부분 표로 확인한 원본 HFT 글리프도 같은 굵기 전진을 쓴다.
 +                // fdi-2025q2 한컴2024 Print 9쪽: 굵은 HCI Poppy U+00B7(T15,
 +                // Widths 384, 글꼴 125단위)의 다음 원점은 48이 아니라 54단위 뒤다.
@@ -207,7 +206,7 @@ index 82a77bdbc7..ecc5ef6982 100644
 +                            })
 +                            .map(String::as_str),
 +                    ) == 0.0)
-@@ -4172,0 +4193,68 @@ mod tests {
+@@ -4450,0 +4471,68 @@ mod tests {
 +    #[test]
 +    fn bold_hft_original_glyph_takes_hft_bold_tracking() {
 +        let m = EmbeddedTextMeasurer;
@@ -277,10 +276,10 @@ index 82a77bdbc7..ecc5ef6982 100644
 +    }
 +
 diff --git a/src/renderer/native_webfonts.rs b/src/renderer/native_webfonts.rs
-index 9d7b03efe5..6a17dcf09a 100644
+index 46495ed390..3ac21d6606 100644
 --- a/src/renderer/native_webfonts.rs
 +++ b/src/renderer/native_webfonts.rs
-@@ -629 +629,7 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
+@@ -665 +665,7 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
 -    let loader_paths: Vec<PathBuf> = paths.iter().chain(&result.paths).cloned().collect();
 +    // Skia 없이 빌드한 출력(SVG·PDF)은 그 카탈로그를 만들지 않으므로 호출자
 +    // 글꼴 폴더의 파일 수가 공급 글꼴을 밀어내지 않게 공급 경로만 판정한다.
@@ -290,17 +289,31 @@ index 9d7b03efe5..6a17dcf09a 100644
 +        result.paths.clone()
 +    };
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index 5d727b63fe..58a5a0dd92 100644
+index 0516bb77aa..6ab0e21f79 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -2331,0 +2332 @@ where
+@@ -2508,0 +2509 @@ where
 +        PdfSheetLayout::OnePage,
-@@ -2342 +2343,139 @@ pub fn svgs_to_pdf_with_annotations(
--    svgs_to_pdf_annotations_impl(svg_pages, links, options, svg2pdf_to_chunk, destinations)
-+    svgs_to_pdf_with_annotations_and_layout(
+@@ -2537,2 +2538,10 @@ where
+-    svgs_to_pdf_annotations_impl(svg_pages, links, export_options, to_chunk, &[], &[])
+-        .map(|export| export.bytes)
++    svgs_to_pdf_annotations_impl(
++        svg_pages,
++        links,
++        export_options,
++        to_chunk,
++        &[],
++        &[],
++        PdfSheetLayout::OnePage,
++    )
++    .map(|export| export.bytes)
+@@ -2560 +2569,21 @@ pub fn svgs_to_pdf_with_annotations_report(
+-    svgs_to_pdf_with_document_navigation(svg_pages, links, destinations, &[], options)
++    svgs_to_pdf_with_document_navigation(
 +        svg_pages,
 +        links,
 +        destinations,
++        &[],
 +        options,
 +        PdfSheetLayout::OnePage,
 +    )
@@ -315,16 +328,13 @@ index 5d727b63fe..58a5a0dd92 100644
 +    options: &PdfExportOptions,
 +    layout: PdfSheetLayout,
 +) -> Result<Vec<u8>, String> {
-+    svgs_to_pdf_annotations_impl(
-+        svg_pages,
-+        links,
-+        options,
-+        svg2pdf_to_chunk,
-+        destinations,
++    svgs_to_pdf_with_document_navigation(svg_pages, links, destinations, &[], options, layout)
++        .map(|export| export.bytes)
+@@ -2569,0 +2599 @@ pub(crate) fn svgs_to_pdf_with_document_navigation(
++    layout: PdfSheetLayout,
+@@ -2577,0 +2608 @@ pub(crate) fn svgs_to_pdf_with_document_navigation(
 +        layout,
-+    )
-+}
-+
+@@ -2580,0 +2612,113 @@ pub(crate) fn svgs_to_pdf_with_document_navigation(
 +/// PDF 한 장에 페이지를 놓는 방식.
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 +#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -436,9 +446,11 @@ index 5d727b63fe..58a5a0dd92 100644
 +        }
 +    }
 +    sheets.into_iter().map(|(_, sheet)| sheet).collect()
-@@ -2351,0 +2491 @@ fn svgs_to_pdf_annotations_impl<F>(
++}
++
+@@ -2588,0 +2733 @@ fn svgs_to_pdf_annotations_impl<F>(
 +    layout: PdfSheetLayout,
-@@ -2437 +2577,9 @@ where
+@@ -2688 +2833,9 @@ where
 -    // 각 chunk를 재번호화하고 페이지 참조 수집
 +    let sheets = plan_pdf_sheets(
 +        &page_datas
@@ -449,10 +461,10 @@ index 5d727b63fe..58a5a0dd92 100644
 +    );
 +
 +    // 각 chunk를 재번호화하고 장 참조 수집
-@@ -2442 +2590 @@ where
+@@ -2693 +2846 @@ where
 -    for pd in &page_datas {
 +    for sheet in &sheets {
-@@ -2447,5 +2595,7 @@ where
+@@ -2698,5 +2851,7 @@ where
 -        // chunk 재번호화
 -        let mut map = HashMap::new();
 -        let renumbered = pd
@@ -465,7 +477,7 @@ index 5d727b63fe..58a5a0dd92 100644
 +            let renumbered = pd
 +                .chunk
 +                .renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
-@@ -2453,3 +2603,4 @@ where
+@@ -2704,3 +2859,4 @@ where
 -        let remapped_svg_ref = map.get(&pd.svg_ref).copied().unwrap_or(pd.svg_ref);
 -        svg_refs_remapped.push(remapped_svg_ref);
 -        renumbered_chunks.push(renumbered);
@@ -473,61 +485,69 @@ index 5d727b63fe..58a5a0dd92 100644
 +            svg_refs_remapped.push(remapped_svg_ref);
 +            renumbered_chunks.push(renumbered);
 +        }
-@@ -2467,16 +2618,20 @@ where
+@@ -2720 +2876 @@ where
+-        page_datas
++        sheets
+@@ -2722,2 +2878,8 @@ where
+-            .map(|page| page.source_index)
+-            .zip(page_refs.iter().copied()),
++            .zip(page_refs.iter().copied())
++            .flat_map(|(sheet, page_ref)| {
++                let page_datas = &page_datas;
++                sheet
++                    .slots
++                    .iter()
++                    .map(move |slot| (page_datas[slot.page].source_index, page_ref))
++            }),
+@@ -2733,12 +2895,15 @@ where
 -        for (index, page) in page_datas.iter().enumerate() {
--            for destination in destinations.get(page.source_index).into_iter().flatten() {
--                if destination.x.is_finite()
--                    && destination.y.is_finite()
--                    && names.insert(destination.name.as_str())
--                {
--                    named
--                        .insert(pdf_writer::Name(
--                            super::hyperlinks::pdf_destination_key(&destination.name).as_bytes(),
--                        ))
--                        .page(page_refs[index])
--                        .xyz(
--                            (destination.x * 0.75) as f32,
--                            page.height - (destination.y * 0.75) as f32,
--                            None,
--                        );
+-            for destination in &page_destinations[index] {
+-                named
+-                    .insert(pdf_writer::Name(
+-                        super::hyperlinks::pdf_destination_key(&destination.name).as_bytes(),
+-                    ))
+-                    .page(page_refs[index])
+-                    .xyz(
+-                        (destination.x * 0.75) as f32,
+-                        page.height - (destination.y * 0.75) as f32,
+-                        None,
+-                    );
 +        for (index, sheet) in sheets.iter().enumerate() {
 +            for slot in &sheet.slots {
 +                let page = &page_datas[slot.page];
-+                for destination in destinations.get(page.source_index).into_iter().flatten() {
-+                    if destination.x.is_finite()
-+                        && destination.y.is_finite()
-+                        && names.insert(destination.name.as_str())
-+                    {
-+                        named
-+                            .insert(pdf_writer::Name(
-+                                super::hyperlinks::pdf_destination_key(&destination.name)
-+                                    .as_bytes(),
-+                            ))
-+                            .page(page_refs[index])
-+                            .xyz(
-+                                slot.x + slot.scale * (destination.x * 0.75) as f32,
-+                                slot.y + slot.scale * (page.height - (destination.y * 0.75) as f32),
-+                                None,
-+                            );
-+                    }
-@@ -2492,2 +2647,2 @@ where
++                for destination in &page_destinations[slot.page] {
++                    named
++                        .insert(pdf_writer::Name(
++                            super::hyperlinks::pdf_destination_key(&destination.name).as_bytes(),
++                        ))
++                        .page(page_refs[index])
++                        .xyz(
++                            slot.x + slot.scale * (destination.x * 0.75) as f32,
++                            slot.y + slot.scale * (page.height - (destination.y * 0.75) as f32),
++                            None,
++                        );
++                }
+@@ -2753,2 +2918,2 @@ where
 -    // 각 페이지 생성
 -    let svg_name = pdf_writer::Name(b"S1");
 +    // 각 장 생성
 +    let mut svg_refs = svg_refs_remapped.iter().copied();
-@@ -2495 +2650 @@ where
+@@ -2756 +2921 @@ where
 -    for (i, pd) in page_datas.iter().enumerate() {
 +    for (i, sheet) in sheets.iter().enumerate() {
-@@ -2498 +2653 @@ where
+@@ -2759,10 +2924,19 @@ where
 -        let svg_ref = svg_refs_remapped[i];
-+        let svg_names: Vec<String> = (1..=sheet.slots.len()).map(|n| format!("S{n}")).collect();
-@@ -2500,6 +2655,15 @@ where
+-
 -        let page_links = super::hyperlinks::page_links(
 -            &links[pd.source_index],
 -            f64::from(pd.width) / 0.75,
 -            f64::from(pd.height) / 0.75,
+-            &destination_names,
+-            pd.source_index,
 -        );
 -        let annotation_refs: Vec<_> = page_links.iter().map(|_| alloc.bump()).collect();
++        let svg_names: Vec<String> = (1..=sheet.slots.len()).map(|n| format!("S{n}")).collect();
++
 +        let sheet_links: Vec<_> = sheet
 +            .slots
 +            .iter()
@@ -537,16 +557,18 @@ index 5d727b63fe..58a5a0dd92 100644
 +                    &links[pd.source_index],
 +                    f64::from(pd.width) / 0.75,
 +                    f64::from(pd.height) / 0.75,
++                    &destination_names,
++                    pd.source_index,
 +                )
 +                .into_iter()
 +                .map(move |link| (*slot, pd.height, link))
 +            })
 +            .collect();
 +        let annotation_refs: Vec<_> = sheet_links.iter().map(|_| alloc.bump()).collect();
-@@ -2507 +2671 @@ where
+@@ -2770 +2944 @@ where
 -        page.media_box(pdf_writer::Rect::new(0.0, 0.0, pd.width, pd.height));
 +        page.media_box(pdf_writer::Rect::new(0.0, 0.0, sheet.width, sheet.height));
-@@ -2515 +2679,9 @@ where
+@@ -2778 +2952,9 @@ where
 -        resources.x_objects().pair(svg_name, svg_ref);
 +        {
 +            let mut x_objects = resources.x_objects();
@@ -557,10 +579,10 @@ index 5d727b63fe..58a5a0dd92 100644
 +                x_objects.pair(pdf_writer::Name(name.as_bytes()), svg_ref);
 +            }
 +        }
-@@ -2518 +2690 @@ where
+@@ -2781 +2963 @@ where
 -        for (link, annotation_ref) in page_links.iter().zip(annotation_refs) {
 +        for ((slot, page_height, link), annotation_ref) in sheet_links.iter().zip(annotation_refs) {
-@@ -2524,4 +2696,4 @@ where
+@@ -2787,4 +2969,4 @@ where
 -                    (r.x * 0.75) as f32,
 -                    pd.height - ((r.y + r.height) * 0.75) as f32,
 -                    ((r.x + r.width) * 0.75) as f32,
@@ -569,10 +591,10 @@ index 5d727b63fe..58a5a0dd92 100644
 +                    slot.y + slot.scale * (page_height - ((r.y + r.height) * 0.75) as f32),
 +                    slot.x + slot.scale * ((r.x + r.width) * 0.75) as f32,
 +                    slot.y + slot.scale * (page_height - (r.y * 0.75) as f32),
-@@ -2563 +2735 @@ where
+@@ -2826 +3008 @@ where
 -        // 컨텐츠 스트림: SVG XObject를 페이지 크기에 맞게 배치
 +        // 컨텐츠 스트림: SVG XObject를 장 안의 제자리에 배치
-@@ -2565,2 +2737,19 @@ where
+@@ -2828,2 +3010,19 @@ where
 -        content.transform([pd.width, 0.0, 0.0, pd.height, 0.0, 0.0]);
 -        content.x_object(svg_name);
 +        for (slot, name) in sheet.slots.iter().zip(&svg_names) {
@@ -594,7 +616,7 @@ index 5d727b63fe..58a5a0dd92 100644
 +                content.restore_state();
 +            }
 +        }
-@@ -2906,0 +3096,176 @@ endbfchar <DB80DEB1>";
+@@ -3305,0 +3505,176 @@ endbfchar <DB80DEB1>";
 +    #[test]
 +    fn only_print_method_four_selects_two_up() {
 +        assert_eq!(
@@ -772,18 +794,10 @@ index 5d727b63fe..58a5a0dd92 100644
 +    }
 +
 diff --git a/src/renderer/script_metrics.rs b/src/renderer/script_metrics.rs
-index 201a379081..049b57d5ad 100644
+index 2087991efc..085d3884b8 100644
 --- a/src/renderer/script_metrics.rs
 +++ b/src/renderer/script_metrics.rs
-@@ -22,3 +22 @@ impl ScriptMetricsContract {
--        if profile.hangul2024_layout() && !profile.hwp3_layout() {
--            Self::Hangul2024
--        } else {
-+        if profile.hwp3_layout() {
-@@ -25,0 +24,2 @@ impl ScriptMetricsContract {
-+        } else {
-+            Self::Hangul2024
-@@ -101,0 +102,35 @@ impl TextStyle {
+@@ -108,0 +109,35 @@ impl TextStyle {
 +
 +#[cfg(test)]
 +mod tests {
@@ -820,14 +834,14 @@ index 201a379081..049b57d5ad 100644
 +    }
 +}
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index 9e86b623f9..8f5238375c 100644
+index 2abce93b1d..e52c567fba 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -3917,0 +3918,3 @@ impl Renderer for SvgRenderer {
+@@ -4147,0 +4148,3 @@ impl Renderer for SvgRenderer {
 +                    // why-hwp: the hidden text keeps the run's family and size and is
 +                    // fitted to the symbol's advance, as the hidden U+00B7 below is, so
 +                    // its PDF word box is the symbol's cell, not a default font's glyph.
-@@ -3919 +3922,11 @@ impl Renderer for SvgRenderer {
+@@ -4149 +4152,11 @@ impl Renderer for SvgRenderer {
 -                        "<text x=\"{char_x:.4}\" y=\"{y:.4}\" fill-opacity=\"0\">{}</text>\n",
 +                        "<text x=\"{char_x:.4}\" y=\"{y:.4}\" font-family=\"{}\" font-size=\"{}\" \
 +                         fill-opacity=\"0\"{}>{}</text>\n",
@@ -840,13 +854,13 @@ index 9e86b623f9..8f5238375c 100644
 +                            script_advance_scale,
 +                            ratio,
 +                        ),
-@@ -3971 +3984 @@ impl Renderer for SvgRenderer {
+@@ -4201 +4214 @@ impl Renderer for SvgRenderer {
 -                        svg_cluster_text_length_attrs(
 +                        svg_hidden_middle_dot_length_attrs(
-@@ -3973 +3986 @@ impl Renderer for SvgRenderer {
+@@ -4203 +4216 @@ impl Renderer for SvgRenderer {
 -                            adv,
 +                            glyph_advance(*char_idx, cluster_str),
-@@ -4562,0 +4576,22 @@ fn svg_cluster_text_length_attrs(
+@@ -4713,0 +4727,22 @@ fn svg_cluster_text_length_attrs(
 +/// 벡터로 그린 `·` 위에 겹치는 보이지 않는 글자를 다른 글자처럼 글리프 맞춤 폭에 맞춘다.
 +///
 +/// 이 글자는 대체 글꼴의 제 폭으로 놓이므로, 맞추지 않으면 PDF 에서 뽑은 낱말 상자의
@@ -870,10 +884,10 @@ index 9e86b623f9..8f5238375c 100644
 +}
 +
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
-index 1126265dcb..bc731ec40c 100644
+index 204d20fabf..9e7897ca39 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
-@@ -1498,0 +1499,65 @@ fn test_svg_hidden_middle_dot_text_uses_run_font_family() {
+@@ -1482,0 +1483,65 @@ fn test_svg_hidden_middle_dot_text_uses_run_font_family() {
 +#[test]
 +fn test_svg_hidden_middle_dot_text_is_fitted_to_glyph_advance() {
 +    let style = |letter_spacing: f64| TextStyle {

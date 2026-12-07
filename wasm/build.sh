@@ -13,7 +13,7 @@
 #   CARGO, RUSTC      toolchain overrides; RUSTUP_HOME and CARGO_HOME work as usual.
 set -euo pipefail
 
-RHWP_COMMIT=981ce66b4183b13c1a3b5907e04a8969c8c42034
+RHWP_COMMIT=c5208776a4d6c53eb228ad240a5253f79934eb19
 TARGET=wasm32-wasip1
 
 wasm_dir=$(cd "$(dirname "$0")" && pwd)

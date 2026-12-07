@@ -124,7 +124,8 @@ pub fn why_hwp_known_url(url: &str) -> bool {
         return false;
     };
     let mut sources: Vec<String> = vec![
-        GENERIC_WEBFONT.into(),
+        GENERIC_SANS_WEBFONT.into(),
+        GENERIC_SERIF_WEBFONT.into(),
         NOTO_SERIF.into(),
         "fonts/NotoSansKR-ExtraLight.woff2".into(),
     ];

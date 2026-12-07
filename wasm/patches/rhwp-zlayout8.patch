@@ -1,21 +1,21 @@
 # rhwp vertical metrics for why-hwp: give a display substitute's glyphs the source
 # face's /Ascent and /Descent in the PDF font descriptor.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh and every
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and every
 # earlier wasm/patches/*.patch in name order; apply this after
 # rhwp-zlayout7.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
 diff --git a/src/renderer/font_metrics_data.rs b/src/renderer/font_metrics_data.rs
-index 332726c754..2b2766a52a 100644
+index 33a95d4677..ef4bb387af 100644
 --- a/src/renderer/font_metrics_data.rs
 +++ b/src/renderer/font_metrics_data.rs
 @@ -13 +13 @@ mod vertical;
--pub(crate) use vertical::win_descent_em;
-+pub(crate) use vertical::{source_typo_vertical_em, win_descent_em};
+-pub(crate) use vertical::{font_line_box_em, win_descent_em};
++pub(crate) use vertical::{font_line_box_em, source_typo_vertical_em, win_descent_em};
 diff --git a/src/renderer/font_metrics_vertical.rs b/src/renderer/font_metrics_vertical.rs
-index 702b0f3095..e5fff7cec6 100644
+index 8fc6acb747..6d088babd6 100644
 --- a/src/renderer/font_metrics_vertical.rs
 +++ b/src/renderer/font_metrics_vertical.rs
-@@ -35,0 +36,115 @@ pub(crate) fn win_descent_em(name: &str, bold: bool, italic: bool) -> Option<f64
+@@ -98,0 +99,115 @@ pub(crate) fn win_descent_em(name: &str, bold: bool, italic: bool) -> Option<f64
 +
 +/// why-hwp: OS/2 sTypoAscender and sTypoDescender of source TrueType programs,
 +/// read from the font files (Windows: gulim.ttc, batang.ttc, malgun.ttf,
@@ -132,12 +132,12 @@ index 702b0f3095..e5fff7cec6 100644
 +    }
 +}
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index cd8cbe1ee6..28d52219a6 100644
+index 99681b932c..d46cedc246 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -2451,0 +2452 @@ pub fn svg2pdf_to_chunk(
+@@ -2595,0 +2596 @@ pub fn svg2pdf_to_chunk(
 +    conversion.source_vertical_metrics = Some(source_vertical_metrics);
-@@ -2454,0 +2456,8 @@ pub fn svg2pdf_to_chunk(
+@@ -2633,0 +2635,8 @@ struct ConvertedSvgPage {
 +/// why-hwp: /Ascent and /Descent of a source face that SVG text names first and
 +/// is drawn with a display substitute (see `display_substitute_source_family`).
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -146,7 +146,7 @@ index cd8cbe1ee6..28d52219a6 100644
 +    Some(((ascent * 1000.0) as f32, (descent * 1000.0) as f32))
 +}
 +
-@@ -3204,0 +3214,76 @@ mod tests {
+@@ -3613,0 +3623,76 @@ mod tests {
 +    #[test]
 +    fn display_substitute_glyphs_carry_source_face_vertical_metrics() {
 +        let mut options = usvg::Options::default();
@@ -224,19 +224,19 @@ index cd8cbe1ee6..28d52219a6 100644
 +    }
 +
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index cdfcf5f694..ced8a0d060 100644
+index 3f980fdaa1..4785deeba6 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -3564,0 +3565,2 @@ impl Renderer for SvgRenderer {
+@@ -3773,0 +3774,2 @@ impl Renderer for SvgRenderer {
 +        let source_font_family = display_substitute_source_family(style)
 +            .map(|source| format!("'{}',{}", source, font_family));
-@@ -3654 +3656,4 @@ impl Renderer for SvgRenderer {
+@@ -3863 +3865,4 @@ impl Renderer for SvgRenderer {
 -                measured_family.as_ref().unwrap_or(&font_family)
 +                measured_family
 +                    .as_ref()
 +                    .or(source_font_family.as_ref())
 +                    .unwrap_or(&font_family)
-@@ -4725,0 +4731,25 @@ fn draws_with_display_substitute(style: &TextStyle) -> bool {
+@@ -4876,0 +4882,25 @@ fn draws_with_display_substitute(style: &TextStyle) -> bool {
 +/// why-hwp: the source face of a run painted with a display substitute, when the
 +/// typographic ascender and descender of its program are known. It goes first in
 +/// the run's `font-family` list. It is not installed, so the substitute after it
@@ -263,10 +263,10 @@ index cdfcf5f694..ced8a0d060 100644
 +}
 +
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
-index a2eaa285d6..1bce18cb3a 100644
+index 4af9881f51..bea5874383 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
-@@ -1743,0 +1744,38 @@ fn test_svg_display_substitute_is_fitted_to_source_advance() {
+@@ -1727,0 +1728,38 @@ fn test_svg_display_substitute_is_fitted_to_source_advance() {
 +#[test]
 +fn test_svg_display_substitute_names_source_face_first() {
 +    let family = |drawn: &str, metric: Option<&str>| {

@@ -63,7 +63,7 @@ has.
 
 ## What the patch changes in rhwp
 
-rhwp is pinned to commit `981ce66b4183b13c1a3b5907e04a8969c8c42034` (v0.9.1).
+rhwp is pinned to commit `c5208776a4d6c53eb228ad240a5253f79934eb19` (v0.9.2).
 `patch-rhwp.sh` changes it in five ways:
 
 1. rhwp writes `target_arch = "wasm32"` to mean its browser build and switches
@@ -80,7 +80,7 @@ rhwp is pinned to commit `981ce66b4183b13c1a3b5907e04a8969c8c42034` (v0.9.1).
    order (below).
 
 The first four are a script rather than a diff because the first one rewrites
-343 lines in 50 files: a pattern says what was done in one line and still
+377 lines in 54 files: a pattern says what was done in one line and still
 applies when rhwp moves those lines. Each step checks whether it is already
 applied and fails if it finds neither the old nor the new text, so running the
 script twice gives the same tree and an rhwp change cannot slip past it. Step 5
@@ -100,12 +100,12 @@ test documents have every word within 1 pt of Hancom Office's position, up from 
 | HCR Batang (함초롬바탕) box-drawing characters (U+2500-U+257F) advance 970/1000 em, as the font's `hmtx` gives for all 128 of them and Hancom Office prints them. Hancom's own line-drawing private-use characters, which display as these, keep their half-em advance | rhwp's verified symbol widths had no entry for them |
 | Bold text measures a character with the regular face's advance when the bold width table lacks it and the glyph is not known to be missing | Such characters fell through to the bold face's missing-width path |
 | A table or picture caption paragraph with a bullet head draws its bullet before the text (rhwp does this itself since v0.9.1, commit 050e78455; only the test is kept) | The caption text was laid out without the bullet |
-| The first line of an hwpx single column, when its stored line position equals the paragraph's spacing-before, does not add that spacing again | The spacing-before was counted twice at the top of the column |
+| The first line of an hwpx single column, when its stored line position equals the paragraph's spacing-before, does not add that spacing again (rhwp does this itself since v0.9.2, from the spacing the stored first line shows; the patch no longer changes it) | The spacing-before was counted twice at the top of the column |
 | Text output puts a space after a list bullet | The bullet and the first word were joined in `txt` output |
 | PDF font fallback looks for a missing character in the rest of the SVG `font-family` list before the font database order | The database order alone chose the substitute |
 | "한컴 윤고딕 250" is measured with the Haan YGodic 250 widths (rhwp does this itself since v0.9.1, commit c87e50142; only the test is kept) | The Korean name matched no width table |
 | Glyphs under negative letter spacing are fitted to their natural advance | Only positive spacing was taken out of the glyph fit |
-| An ASCII bullet (`-`) takes a half-em cell, other bullets a full em | ASCII bullets took the glyph's own width |
+| An ASCII bullet (`-`) takes a half-em cell, other bullets a full em (rhwp does this itself since v0.9.2 for a bullet that does not ask for its glyph's own width; only the test is kept) | ASCII bullets took the glyph's own width |
 | A space after Latin text advances with the Hangul em and width ratio when they differ from the Latin ones | It used the Latin em and ratio |
 | Equation arrows are drawn as glyphs of the equation font list (HyhwpEQ, Latin Modern Math, ...); HYhwpEQ equations in the current format keep a thin space after a function name such as `sin` | Arrows were drawn as generic math symbols, and the thin space was dropped |
 
@@ -138,11 +138,11 @@ patches give 14.
 
 | Change | Before |
 |--------|--------|
-| Superscript and subscript characters are 0.64 em in size, raised 0.44 em or lowered 0.12 em, as Hancom Office 2024 prints them, in every document except HWP 3.0 ones | These values were used only with the 2024 layout generation; other documents got 0.7 em, raised 0.3 em, which left a superscript `*` 1.8 pt from Hancom Office's position |
+| Superscript and subscript characters are 0.64 em in size, raised 0.44 em or lowered 0.12 em, as Hancom Office 2024 prints them, in every document except HWP 3.0 ones (rhwp does this itself since v0.9.2 for HWP5 and HWPX documents; only the tests are kept) | These values were used only with the 2024 layout generation; other documents got 0.7 em, raised 0.3 em, which left a superscript `*` 1.8 pt from Hancom Office's position |
 | A bold character of an HFT font that is not ASCII and is measured with a known original-font width advances 0.05 em more, as other bold HFT characters do (bold HCI Poppy `·`: 0.434 em). ASCII keeps its plain advance, as bold HCI Poppy `=` does in Hancom Office's print | The character had no bold advance, so the text after each bold `·` sat about 0.7 pt to the left |
 | The right quote `’` (U+2019) of the 필기 font advances 500/1000 em | It was measured with the substitute font's width |
 | Malgun Gothic arrows (U+2190-U+2199, U+21D2, U+21D4) advance 1946/2048 em, the width in the font's `hmtx` | They took a full em |
-| A document set to print two pages per sheet (print method 4) whose pages are all A4 portrait exports to PDF as landscape sheets with two pages side by side: scaled by 0.71, the left page at the left edge, the right page at half the sheet width, both at the top. Measured on a document without memos printed two-up by Hancom Office 2024. Links and named destinations move with their page. Other print methods and paper sizes stay one page per sheet | The PDF had one page per sheet (40 pages where Hancom Office prints 20) |
+| A document set to print two pages per sheet (print method 4) whose pages are all A4 portrait exports to PDF as landscape sheets with two pages side by side: scaled by 0.71, the left page at the left edge, the right page at half the sheet width, both at the top. Measured on a document without memos printed two-up by Hancom Office 2024. Links, named destinations and the entries of the PDF outline rhwp v0.9.2 writes move with their page. Other print methods and paper sizes stay one page per sheet | The PDF had one page per sheet (40 pages where Hancom Office prints 20) |
 | Supplied (downloaded) fonts are checked against the limits of rhwp's Skia font catalog (256 font files, 32 MiB a file) together with the host font folders only when rhwp is built with Skia. Without Skia, as in this engine, the supplied fonts are checked alone | Host font folders were counted against the limit first, so with a large font folder downloaded fonts such as HCR Batang and HCR Dotum were dropped and text fell back to other fonts |
 | The invisible text drawn over a vector `·` is fitted to the same glyph width as visible characters. So is the invisible text over rhwp v0.9.1's ellipse for the Wingdings bullet U+F09F, which also gets the run's `font-family` and size | It took the substitute font's own width, so the word box read from the PDF ended about 2 pt short |
 
@@ -189,7 +189,7 @@ this patch; the patch leaves the test as it is.
 |--------|--------|
 | The double quotes `“` and `”` (U+201C, U+201D) of the plain 한양중고딕 (Hanyang Junggothic) HFT font advance 375/1000 em, the width in the font's advance table and in the Type 3 font Hancom Office prints | They advanced half an em, so the text after each quote sat 0.125 em to the right. On two pages of the two-up document 76 word edges were more than 1 pt off |
 | The first line of a paragraph that follows an empty paragraph holding one top-and-bottom picture sits at the bottom of the picture's band, when the picture takes the empty paragraph's own line and the stored first line of the next paragraph is at that place. The paragraph's spacing before is spent inside the band | The spacing before was added below the band a second time. The lines after two such pictures of the two-up document were more than 1 pt low (50 word edges) |
-| In a PDF, glyphs of an HFT font are painted through the printer's precise device matrix until the document's first solid fill. What counts as that fill follows Hancom Office 2024 for every document: a table cell or paragraph background counts. TrueType text stays in the logical frame: rhwp v0.9.1 also projects a declared TrueType face, one the session selects as TrueType and one supplied as TrueType (commits 64f7bb449, 8ad1c5c08), which Hancom Office 2024 does not; with them footnote.hwp and footnote.hwpx were 1.40 pt off on Windows instead of 0.76 pt | It followed the document's layout generation, and outside the 2024 generation such backgrounds did not count. A document whose only fills are backgrounds kept the matrix, a 0.99946 x 0.99891 scale on each group of HFT glyphs of an A4 page, on every page |
+| In a PDF, glyphs of an HFT font are painted through the printer's precise device matrix until the document's first solid fill. What counts as that fill follows Hancom Office 2024 for every document: a table cell or paragraph background counts. TrueType text stays in the logical frame: rhwp since v0.9.1 also projects a declared TrueType face, one the session selects as TrueType and one supplied as TrueType (commits 64f7bb449, 8ad1c5c08), which Hancom Office 2024 does not; with them footnote.hwp and footnote.hwpx were 1.40 pt off on Windows instead of 0.76 pt. rhwp v0.9.2 adds one more such case, a TrueType source the session selects whose own program is not the one drawn (`source_dc_frame`); it stays in the logical frame too | It followed the document's layout generation, and outside the 2024 generation such backgrounds did not count. A document whose only fills are backgrounds kept the matrix, a 0.99946 x 0.99891 scale on each group of HFT glyphs of an A4 page, on every page |
 
 `patches/rhwp-layout7.patch` is applied after `rhwp-layout6.patch`. The count
 stays at 15 of 18. In the 40-page document printed two pages per sheet 28 word
@@ -221,9 +221,9 @@ as they are.
 
 | Change | Before |
 |--------|--------|
-| ASCII punctuation in Hangul text is measured with the font of the character shape's Latin slot whenever that font differs from the Hangul one, as Hancom Office 2024 always prints it. Checked by printing test documents that differ only in the pair of fonts: the character before the punctuation, whether the Latin font has Hangul glyphs and whether either font is an HFT font make no difference. A document whose source is an HWP 3.0 file is left as it was | The Latin font was used only when its width table holds no Hangul. With a Latin font that has Hangul glyphs as well, the punctuation was measured with the Hangul font's widths. On the last two pages of the two-up document the words after such punctuation were 1.0 pt to 3.2 pt off (82 word edges) |
+| ASCII punctuation in Hangul text is measured with the font of the character shape's Latin slot whenever that font differs from the Hangul one, as Hancom Office 2024 always prints it. Checked by printing test documents that differ only in the pair of fonts: the character before the punctuation, whether the Latin font has Hangul glyphs and whether either font is an HFT font make no difference. A document whose source is an HWP 3.0 file is left as it was. Since rhwp v0.9.2 rhwp itself uses the Latin slot when both fonts are TrueType (rhwp #8684); the patch covers the other pairs | The Latin font was used only when its width table holds no Hangul. With a Latin font that has Hangul glyphs as well, the punctuation was measured with the Hangul font's widths. On the last two pages of the two-up document the words after such punctuation were 1.0 pt to 3.2 pt off (82 word edges) |
 | The dagger `†` (U+2020) of an HFT font advances a full em when no width is known for it, like the HFT symbols of `rhwp-layout5.patch` | It was measured as narrow punctuation, and the centred text of a table cell that ends in a dagger sat 1.1 pt to 1.2 pt to the right |
-| `․` and `‧` (U+2024, U+2027) that the document's font lacks advance 178/1024 em, the width of the font Hancom Office takes them from (Haansoft Batang), also when the document's font is not installed and another font is displayed in its place. Batang gains the same entry for `‧` | When the document's font was replaced, the two characters advanced a full em or 0.3 em. On Linux a word that holds a `․` was 11.99 pt off in the two footnote documents |
+| `․` and `‧` (U+2024, U+2027) that the document's font lacks advance 178/1024 em, the width of the font Hancom Office takes them from (Haansoft Batang), also when the document's font is not installed and another font is displayed in its place. The patch also gave Batang the same entry for `‧`; rhwp v0.9.2 has it itself, so that part is gone | When the document's font was replaced, the two characters advanced a full em or 0.3 em. On Linux a word that holds a `․` was 11.99 pt off in the two footnote documents |
 
 `rhwp-layout8.patch`, which measured the number of a footnote or endnote
 marker with the metrics of the font its run asks for, is gone since rhwp
@@ -248,7 +248,7 @@ same tree is built again, as `<patch>: does not apply and is not applied`.
 
 ## Change-tracking patches
 
-rhwp v0.9.1 reads the change-tracking range tags in an HWP body but keeps the
+rhwp v0.9.2 reads the change-tracking range tags in an HWP body but keeps the
 DocInfo records that describe them as raw bytes, writes no change tracking to
 HWPX and ignores the change marks of HWPX. rhwp left change tracking out of its
 1.0.0 scope (edwardkim/rhwp#8022), so why-hwp carries four patches, applied
@@ -306,6 +306,8 @@ went to memo 3 in the HWP and the HWPX written from it. Hancom Office now reads
 the end as memo 1's, as in the HWP it writes itself. Of the 18 documents no
 output changes, and neither does any HWP or HWPX written from rhwp's 783
 public HWPX samples.
+Since rhwp v0.9.2 the HWPX parser pairs a `fieldEnd` this way itself, so the
+patch now holds only its two tests.
 
 Of the 18 documents the layout patches were measured with, the PDF, TXT and
 HWP outputs are the same byte for byte before and after the three patches. The
@@ -574,7 +576,7 @@ PDF is the same as without the patch. Times New Roman installed on the computer 
 before, so on Windows nothing changes. On Linux english.hwp passes
 (0.39 pt) and 10 of 18 documents pass, up from 9; only its PDF changes.
 
-The same patch keeps rhwp v0.9.1 from replacing an HFT source with a
+The same patch keeps rhwp (since v0.9.1) from replacing an HFT source with a
 TrueType program on a computer with Hancom Office's fonts. Hancom Office 2024
 prints an HFT source with its own HFT program, as a Type 3 font.
 

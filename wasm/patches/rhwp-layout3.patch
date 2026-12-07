@@ -1,5 +1,5 @@
 # rhwp fallback-glyph fixes for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh,
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh,
 # wasm/patches/rhwp-layout.patch and wasm/patches/rhwp-layout2.patch; apply this
 # after rhwp-layout2.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
@@ -14,20 +14,20 @@
 #   Wingdings bullet U+F09F as an ellipse (rhwp ce3629235) gives way to it.
 # - pdf.rs, pua_glyph.rs and svg/tests.rs cover these changes.
 diff --git a/src/renderer/equation/hancom_glyphs.rs b/src/renderer/equation/hancom_glyphs.rs
-index a7ddd9eeec..7b4be7edd3 100644
+index edf2f882d3..c2b33a44e2 100644
 --- a/src/renderer/equation/hancom_glyphs.rs
 +++ b/src/renderer/equation/hancom_glyphs.rs
-@@ -143 +143,4 @@ fn glyph(ch: char, role: Role) -> Option<(char, u16)> {
+@@ -149 +149,4 @@ fn glyph(ch: char, role: Role) -> Option<(char, u16)> {
 -#[cfg(feature = "native-skia")]
 +#[cfg(any(
 +    feature = "native-skia",
 +    not(all(target_arch = "wasm32", target_os = "unknown"))
 +))]
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index af6bb3e3d1..5d727b63fe 100644
+index 00db6019e3..0516bb77aa 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -1788,0 +1789,76 @@ fn add_font_fallbacks(svg: &str, options: &PdfExportOptions) -> String {
+@@ -1932,0 +1933,76 @@ fn add_font_fallbacks(svg: &str, options: &PdfExportOptions) -> String {
 +/// Hancom equation faces that the PDF font database does not hold.
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 +fn missing_hancom_equation_families(fontdb: &usvg::fontdb::Database) -> Vec<&'static str> {
@@ -104,13 +104,13 @@ index af6bb3e3d1..5d727b63fe 100644
 +    std::borrow::Cow::Owned(out)
 +}
 +
-@@ -2292,0 +2369 @@ where
+@@ -2529,0 +2606 @@ where
 +    let missing_equation_families = missing_hancom_equation_families(&fontdb);
-@@ -2317 +2394,2 @@ where
+@@ -2555 +2632,2 @@ where
 -        let svg_with_fallback = apply_pdf_font_options(svg, export_options);
 +        let svg = decode_missing_hancom_equation_glyphs(svg, &missing_equation_families);
 +        let svg_with_fallback = apply_pdf_font_options(&svg, export_options);
-@@ -2708,0 +2787,67 @@ mod tests {
+@@ -3107,0 +3186,67 @@ mod tests {
 +    #[test]
 +    fn missing_hancom_equation_face_glyphs_are_drawn_as_their_characters() {
 +        use usvg::fontdb::{Database, FaceInfo, Language, Source, Stretch, Style, Weight, ID};
@@ -179,7 +179,7 @@ index af6bb3e3d1..5d727b63fe 100644
 +    }
 +
 diff --git a/src/renderer/pua_glyph.rs b/src/renderer/pua_glyph.rs
-index 66c2703259..2b6ac7dc85 100644
+index e19d676d4d..d02a597c13 100644
 --- a/src/renderer/pua_glyph.rs
 +++ b/src/renderer/pua_glyph.rs
 @@ -23,0 +24,4 @@ const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
@@ -187,7 +187,7 @@ index 66c2703259..2b6ac7dc85 100644
 +pub(crate) const SYMBOL_PROGRAM: &str = "Wingdings";
 +const SYMBOL_FIRST: u32 = 0xf020;
 +const SYMBOL_LAST: u32 = 0xf0ff;
-@@ -35,0 +40,48 @@ pub(crate) fn candidate(cluster: &str) -> Option<char> {
+@@ -46,0 +51,48 @@ pub(crate) fn source_program_glyph(style: &super::TextStyle, cluster: &str) -> O
 +/// 표시 Unicode 대체(`map_pua_bullet_char`)가 있는 Wingdings 기호 영역 글자.
 +pub(crate) fn symbol_program_candidate(ch: char) -> bool {
 +    (SYMBOL_FIRST..=SYMBOL_LAST).contains(&(ch as u32))
@@ -236,9 +236,9 @@ index 66c2703259..2b6ac7dc85 100644
 +    coverage
 +}
 +
-@@ -103,0 +156 @@ pub(crate) struct FontCoverage {
+@@ -114,0 +167 @@ pub(crate) struct FontCoverage {
 +    symbol_faces: HashMap<String, [u64; 4]>,
-@@ -197,0 +251,34 @@ impl FontCoverage {
+@@ -208,0 +262,34 @@ impl FontCoverage {
 +    /// 찾지 못한 공급도 빈 표로 기록해 같은 렌더에서 다시 찾지 않는다.
 +    pub(crate) fn register_symbol_program(&mut self, family: &str, source: Option<(&[u8], u32)>) {
 +        let coverage = source.map_or([0; 4], |(bytes, index)| {
@@ -273,7 +273,7 @@ index 66c2703259..2b6ac7dc85 100644
 +        self.symbol_faces.insert(primary(SYMBOL_PROGRAM), coverage);
 +    }
 +
-@@ -253,0 +341,27 @@ pub(crate) fn candidates(text: &str) -> (Vec<Candidate>, bool) {
+@@ -264,0 +352,27 @@ pub(crate) fn candidates(text: &str) -> (Vec<Candidate>, bool) {
 +
 +#[cfg(test)]
 +mod tests {
@@ -302,10 +302,10 @@ index 66c2703259..2b6ac7dc85 100644
 +    }
 +}
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index 87e003ef18..9e86b623f9 100644
+index 846635cbeb..2abce93b1d 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -35,0 +36,29 @@ mod stroke_pattern;
+@@ -97,0 +98,29 @@ fn implicit_symbol_svg(
 +/// 공급한 기호 글꼴로 그릴 원 PUA만 남기고 나머지 구간은 기존 표시 대체를 거친다.
 +fn expand_pua_render_text_keeping(
 +    text: &str,
@@ -335,7 +335,7 @@ index 87e003ef18..9e86b623f9 100644
 +    out
 +}
 +
-@@ -3472,4 +3501,26 @@ impl Renderer for SvgRenderer {
+@@ -3681,4 +3710,26 @@ impl Renderer for SvgRenderer {
 -        let text = &expand_pua_render_text_in_style(&text, style);
 -        // [Task #528] Hanyang-PUA 옛한글 → KS X 1026-1:2007 자모 시퀀스.
 -        // 한/글 2010 이전 옛한글 PUA 인코딩을 표준 자모로 변환 (KTUG 매핑).
@@ -366,20 +366,20 @@ index 87e003ef18..9e86b623f9 100644
 +            // 한/글 2010 이전 옛한글 PUA 인코딩을 표준 자모로 변환 (KTUG 매핑).
 +            expand_pua_old_hangul(&text)
 +        };
-@@ -3558 +3609 @@ impl Renderer for SvgRenderer {
+@@ -3767 +3818 @@ impl Renderer for SvgRenderer {
 -            if !style.italic {
 +            if !style.italic || symbol_cluster(cluster_str).is_some() {
-@@ -3579 +3630,4 @@ impl Renderer for SvgRenderer {
+@@ -3788 +3839,4 @@ impl Renderer for SvgRenderer {
 -            let cluster_font_family = if source_coverage
 +            let symbol_family = symbol_cluster(cluster_str).map(|family| format!("'{family}'"));
 +            let cluster_font_family = if let Some(family) = symbol_family.as_ref() {
 +                family
 +            } else if source_coverage
-@@ -3716,0 +3771,3 @@ impl Renderer for SvgRenderer {
+@@ -3934,0 +3989,3 @@ impl Renderer for SvgRenderer {
 +                            // why-hwp: a supplied Wingdings draws the character itself, as
 +                            // Hancom Office 2024 prints it.
 +                            .filter(|_| symbol_cluster(cluster_str).is_none())
-@@ -3830,0 +3888,3 @@ impl Renderer for SvgRenderer {
+@@ -4052,0 +4110,3 @@ impl Renderer for SvgRenderer {
 +                        // why-hwp: a supplied Wingdings draws the character itself, as
 +                        // Hancom Office 2024 prints it.
 +                        .filter(|_| symbol_cluster(cluster_str).is_none())
@@ -439,10 +439,10 @@ index 108d587fc2..8d5db57b4d 100644
 +}
 +
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
-index f0118ee11a..1126265dcb 100644
+index d812c8c229..204d20fabf 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
-@@ -1497,0 +1498,38 @@ fn test_svg_hidden_middle_dot_text_uses_run_font_family() {
+@@ -1481,0 +1482,38 @@ fn test_svg_hidden_middle_dot_text_uses_run_font_family() {
 +
 +#[test]
 +fn wingdings_pua_uses_wingdings_only_when_supplied() {

@@ -71,7 +71,7 @@ fn cache_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(crate::WEBFONT_CACHE))
 }
 
-/// rhwp's generic public Korean font (`GENERIC_WEBFONT` in its
+/// rhwp's generic public Korean sans-serif font (`GENERIC_SANS_WEBFONT` in its
 /// native_webfonts.rs), at the commit its font ledger pins.
 const FALLBACK_URL: &str = "https://cdn.jsdelivr.net/gh/edwardkim/rhwp@7d06d5c706f1d89f1662e739abf2b1b25d2a98e4/assets/fonts/NotoSansKR-Regular.woff2";
 

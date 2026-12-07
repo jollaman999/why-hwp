@@ -1,5 +1,5 @@
 # rhwp punctuation width fix for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh and every
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and every
 # earlier wasm/patches/*.patch in name order. The hunks only insert lines, above
 # the lines rhwp-zlayout1.patch changes, so this applies with or without it.
 # Zero-context diff (apply with git apply --unidiff-zero).
@@ -13,10 +13,10 @@
 #   Malgun Gothic draws it 0.305 em wide.
 # - svg/tests.rs covers it.
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index e1cbd5401e..ada3ef61fd 100644
+index 237109455c..fae581883c 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -4529,0 +4530,18 @@ fn svg_text_length_attrs(
+@@ -4680,0 +4681,18 @@ fn svg_text_length_attrs(
 +/// why-hwp: an ASCII punctuation mark of a slot whose face is an HFT program.
 +///
 +/// rhwp lays it out with the HFT program's widths (the /Widths of Hangul's Type 3
@@ -35,7 +35,7 @@ index e1cbd5401e..ada3ef61fd 100644
 +    ch.is_ascii_punctuation() && source_font_is_hft && !style.preserve_glyph_ink
 +}
 +
-@@ -4539,0 +4558,8 @@ fn svg_cluster_text_length_attrs(
+@@ -4690,0 +4709,8 @@ fn svg_cluster_text_length_attrs(
 +    if is_hft_ascii_punctuation(cluster_str, style) {
 +        return svg_text_length_attrs(
 +            cluster_str,
@@ -45,10 +45,10 @@ index e1cbd5401e..ada3ef61fd 100644
 +        );
 +    }
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
-index 9933d3d40c..7203ab46d4 100644
+index 0f5848f09c..54ac1bd091 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
-@@ -1498,0 +1499,39 @@ fn test_svg_hidden_middle_dot_text_uses_run_font_family() {
+@@ -1482,0 +1483,39 @@ fn test_svg_hidden_middle_dot_text_uses_run_font_family() {
 +#[test]
 +fn test_svg_hft_ascii_punctuation_is_fitted_to_its_advance() {
 +    // math.hwpx: 한양신명조 11.5pt, 장평 95%, 자간 -5%.

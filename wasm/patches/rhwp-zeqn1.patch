@@ -1,5 +1,5 @@
 # rhwp equation text without the HyhwpEQ face, for why-hwp.
-# Base: rhwp 981ce66b4 (v0.9.1) after wasm/patch-rhwp.sh and the patches before this one
+# Base: rhwp c5208776a (v0.9.2) after wasm/patch-rhwp.sh and the patches before this one
 # in byte order; apply after rhwp-trackchange3.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
 #
@@ -15,10 +15,10 @@
 #   over their paths. The generated face is never a fallback face.
 # - pdf.rs and equation/text_layer_face.rs cover these changes.
 diff --git a/src/renderer/equation/hancom_glyphs.rs b/src/renderer/equation/hancom_glyphs.rs
-index 7b4be7edd3..5aea4c650f 100644
+index c2b33a44e2..3155129950 100644
 --- a/src/renderer/equation/hancom_glyphs.rs
 +++ b/src/renderer/equation/hancom_glyphs.rs
-@@ -196,0 +197,33 @@ pub(crate) fn semantic_fallback_glyph(family: &str, encoded: char) -> Option<(ch
+@@ -218,0 +219,34 @@ pub(super) fn logical_em_advance(fs: f64, dpi: f64) -> f64 {
 +/// The HYhwpEQ hmtx advance (UPM 1024) of every code `glyph` paints with the
 +/// face. The table's advances are the hmtx ones except the legacy percent,
 +/// whose one-em HFT slot stands in for its hmtx 853/1024.
@@ -31,12 +31,13 @@ index 7b4be7edd3..5aea4c650f 100644
 +        let characters = ('A'..='Z')
 +            .chain('a'..='z')
 +            .chain('0'..='9')
-+            .chain("+-=:<>×÷≤≥∴∵,()∏'△․%".chars());
++            .chain("+-=:<>×÷≤≥∴∵,.()∏'△․%".chars());
 +        for character in characters {
 +            for role in [
 +                Role::Variable { italic: false },
 +                Role::Variable { italic: true },
 +                Role::Number,
++                Role::DecimalPoint,
 +                Role::Operator,
 +                Role::SmallOperator,
 +                Role::QuotedLiteral,
@@ -53,10 +54,10 @@ index 7b4be7edd3..5aea4c650f 100644
 +}
 +
 diff --git a/src/renderer/equation/mod.rs b/src/renderer/equation/mod.rs
-index 56755ededa..a04ba2ac5d 100644
+index 06a0289b3e..82046eb11a 100644
 --- a/src/renderer/equation/mod.rs
 +++ b/src/renderer/equation/mod.rs
-@@ -52,0 +53,2 @@ pub mod symbols;
+@@ -54,0 +55,2 @@ pub mod symbols;
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 +pub(crate) mod text_layer_face;
 diff --git a/src/renderer/equation/svg_render.rs b/src/renderer/equation/svg_render.rs
@@ -411,10 +412,10 @@ index 0000000000..90f429f02c
 +    }
 +}
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index 41c95eb7e2..8bf3f8b29a 100644
+index d00c7f5d16..e155433076 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -1738,0 +1739,17 @@ pub fn pdf_font_resolver_with_limits(
+@@ -1882,0 +1883,17 @@ pub fn pdf_font_resolver_with_limits(
 +            // The transparent equation text face is never a fallback.
 +            let text_layer: Vec<usvg::fontdb::ID> = fontdb
 +                .faces()
@@ -432,7 +433,7 @@ index 41c95eb7e2..8bf3f8b29a 100644
 +                skipped = [used_fonts, &text_layer].concat();
 +                &skipped[..]
 +            };
-@@ -1834,12 +1851,28 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -1978,12 +1995,28 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 -        let mut italic = false;
 -        let mut body = String::with_capacity(close);
 -        for ch in after[..close].chars() {
@@ -473,11 +474,11 @@ index 41c95eb7e2..8bf3f8b29a 100644
 +                    '<' => decoded.push_str("&lt;"),
 +                    '>' => decoded.push_str("&gt;"),
 +                    _ => decoded.push(semantic),
-@@ -1847 +1879,0 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -1991 +2023,0 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 -                None => body.push(ch),
-@@ -1848,0 +1881 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -1992,0 +2025 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 +            None => decoded.push(ch),
-@@ -1850,5 +1883,44 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -1994,5 +2027,44 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 -        let family_attr = crate::renderer::equation::svg_render::DEFAULT_EQUATION_FONT_FAMILY_ATTR;
 -        let replacement = if italic {
 -            format!("font-style=\"italic\" {family_attr}")
@@ -527,7 +528,7 @@ index 41c95eb7e2..8bf3f8b29a 100644
 +        rest = &rest[start..];
 +        let Some(tag_end) = rest.find('>') else {
 +            break;
-@@ -1856,4 +1928,140 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -2000,4 +2072,140 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 -        out.push_str(&tag.replacen(&attr, &replacement, 1));
 -        out.push_str(&body);
 -        out.push_str(CLOSE);
@@ -672,19 +673,19 @@ index 41c95eb7e2..8bf3f8b29a 100644
 +            }
 +            _ => {}
 +        }
-@@ -1861,2 +2068,0 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -2005,2 +2212,0 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 -    out.push_str(rest);
 -    std::borrow::Cow::Owned(out)
-@@ -1868 +2074,2 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -2012 +2218,2 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 -/// tags and keep the paths.
 +/// tags and keep the paths, and with `text_layer` write the glyphs over them
 +/// in the transparent text face (see `equation::text_layer_face`).
-@@ -1872,0 +2080 @@ fn apply_hancom_equation_structure_glyphs(
+@@ -2016,0 +2224 @@ fn apply_hancom_equation_structure_glyphs(
 +    text_layer: bool,
-@@ -1900 +2108 @@ fn apply_hancom_equation_structure_glyphs(
+@@ -2044 +2252 @@ fn apply_hancom_equation_structure_glyphs(
 -        match parse_structure_glyphs(value).filter(|_| face_available) {
 +        match parse_structure_glyphs(value).filter(|_| face_available || text_layer) {
-@@ -1901,0 +2110,9 @@ fn apply_hancom_equation_structure_glyphs(
+@@ -2045,0 +2254,9 @@ fn apply_hancom_equation_structure_glyphs(
 +                let (family, paint) = if face_available {
 +                    (family, "")
 +                } else {
@@ -694,27 +695,27 @@ index 41c95eb7e2..8bf3f8b29a 100644
 +                        " fill-opacity=\"0\"",
 +                    )
 +                };
-@@ -1904 +2121 @@ fn apply_hancom_equation_structure_glyphs(
+@@ -2048 +2265 @@ fn apply_hancom_equation_structure_glyphs(
 -                        "<text x=\"0\" y=\"0\" transform=\"translate({:.4},{:.4}) scale({:.8},1)\" font-size=\"{:.4}\" fill=\"{color}\" font-family=\"{family}\">{}</text>\n",
 +                        "<text x=\"0\" y=\"0\" transform=\"translate({:.4},{:.4}) scale({:.8},1)\" font-size=\"{:.4}\" fill=\"{color}\"{paint} font-family=\"{family}\">{}</text>\n",
-@@ -2560 +2777 @@ where
+@@ -2802 +3019 @@ where
 -    let fontdb = create_fontdb(export_options);
 +    let mut fontdb = create_fontdb(export_options);
-@@ -2561,0 +2779,6 @@ where
+@@ -2803,0 +3021,6 @@ where
 +    let text_layer = missing_equation_families
 +        .contains(&crate::renderer::equation::hancom_glyphs::FONT_FAMILY);
 +    if text_layer {
 +        use crate::renderer::equation::text_layer_face;
 +        fontdb.load_font_data(text_layer_face::build(&text_layer_face::hyhwpeq_advances()));
 +    }
-@@ -2586,5 +2809 @@ where
+@@ -2829,5 +3052 @@ where
 -        let structure_svg = apply_hancom_equation_structure_glyphs(
 -            svg,
 -            !missing_equation_families
 -                .contains(&crate::renderer::equation::hancom_glyphs::FONT_FAMILY),
 -        );
 +        let structure_svg = apply_hancom_equation_structure_glyphs(svg, !text_layer, text_layer);
-@@ -2592 +2811,6 @@ where
+@@ -2835 +3054,6 @@ where
 -        let svg = decode_missing_hancom_equation_glyphs(svg, &missing_equation_families);
 +        let painted_svg = if text_layer {
 +            paint_missing_hyhwpeq_glyphs(svg, &options, export_options)?
@@ -722,28 +723,28 @@ index 41c95eb7e2..8bf3f8b29a 100644
 +            std::borrow::Cow::Borrowed(svg)
 +        };
 +        let svg = decode_missing_hancom_equation_glyphs(&painted_svg, &missing_equation_families);
-@@ -3041 +3265 @@ mod tests {
+@@ -3450 +3674 @@ mod tests {
 -            apply_hancom_equation_structure_glyphs(&svg, false),
 +            apply_hancom_equation_structure_glyphs(&svg, false, false),
-@@ -3045 +3269 @@ mod tests {
+@@ -3454 +3678 @@ mod tests {
 -            apply_hancom_equation_structure_glyphs(&svg, true),
 +            apply_hancom_equation_structure_glyphs(&svg, true, false),
-@@ -3047,0 +3272,5 @@ mod tests {
+@@ -3456,0 +3681,5 @@ mod tests {
 +        // Without the face, the text face writes the glyph over the path.
 +        assert_eq!(
 +            apply_hancom_equation_structure_glyphs(&svg, false, true),
 +            format!("<svg>{path}<text x=\"0\" y=\"0\" transform=\"translate(1.0000,8.0400) scale(3.00000000,1)\" font-size=\"10.0000\" fill=\"#102030\" fill-opacity=\"0\" font-family=\"RHWP Equation Text\">\u{e06d}</text>\n<g>x</g></svg>")
 +        );
-@@ -3051 +3280 @@ mod tests {
+@@ -3460 +3689 @@ mod tests {
 -            apply_hancom_equation_structure_glyphs(&broken, true),
 +            apply_hancom_equation_structure_glyphs(&broken, true, false),
-@@ -3068 +3297 @@ mod tests {
+@@ -3477 +3706 @@ mod tests {
 -            apply_hancom_equation_structure_glyphs(&hinted, false),
 +            apply_hancom_equation_structure_glyphs(&hinted, false, false),
-@@ -3071 +3300 @@ mod tests {
+@@ -3480 +3709 @@ mod tests {
 -        let glyphs = apply_hancom_equation_structure_glyphs(&hinted, true);
 +        let glyphs = apply_hancom_equation_structure_glyphs(&hinted, true, false);
-@@ -3089 +3318,66 @@ mod tests {
+@@ -3498 +3727,66 @@ mod tests {
 -        assert_eq!(apply_hancom_equation_structure_glyphs(&plain, true), plain);
 +        assert_eq!(apply_hancom_equation_structure_glyphs(&plain, true, false), plain);
 +    }

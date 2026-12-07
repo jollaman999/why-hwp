@@ -1,5 +1,5 @@
 # rhwp change tracking for why-hwp: read it from HWPX and write it to HWP.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh and
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and
 # wasm/patches/rhwp-layout.patch to rhwp-trackchange2.patch; apply this after
 # rhwp-trackchange2.patch.
 # Zero-context diff (apply with git apply --unidiff-zero). Hunks touch no file
@@ -19,18 +19,18 @@
 #   export of an HWPX document that is still as loaded reads the file again
 #   without that projection, so deleted text stays inside its range tags.
 diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
-index 8eb82cb838..a3682d61f8 100644
+index 0ebcc5f51f..51d0a62c31 100644
 --- a/src/document_core/commands/document.rs
 +++ b/src/document_core/commands/document.rs
-@@ -63,0 +64,3 @@ pub struct HwpExportSnapshot {
+@@ -66,0 +67,3 @@ pub struct HwpExportSnapshot {
 +    /// why-hwp: why the HWPX source could not be read again with its hidden tracked
 +    /// changes kept. Serializing then fails instead of writing the projected IR.
 +    tracked_text_error: Option<String>,
-@@ -74,0 +78,3 @@ impl HwpExportSnapshot {
+@@ -77,0 +81,3 @@ impl HwpExportSnapshot {
 +        if let Some(error) = &self.tracked_text_error {
 +            return Err(HwpError::RenderError(format!("tracked changes: {error}")));
 +        }
-@@ -222,0 +229,58 @@ impl DocumentCore {
+@@ -240,0 +247,58 @@ impl DocumentCore {
 +    /// why-hwp: `from_bytes_inner` for HWPX. Hidden tracked changes are projected out of
 +    /// the IR (`parser/hwpx/tracked_changes.rs`), so the file is kept, as for HWP, with
 +    /// digests of the model to tell that the document is still as loaded.
@@ -89,13 +89,13 @@ index 8eb82cb838..a3682d61f8 100644
 +        )
 +    }
 +
-@@ -223,0 +288,3 @@ impl DocumentCore {
+@@ -241,0 +306,3 @@ impl DocumentCore {
 +        if crate::parser::detect_format(data) == crate::parser::FileFormat::Hwpx {
 +            return Self::from_hwpx_bytes(data, password);
 +        }
-@@ -517,0 +585 @@ impl DocumentCore {
+@@ -551,0 +619 @@ impl DocumentCore {
 +            tracked_text_digests: None,
-@@ -3237,0 +3306,10 @@ impl DocumentCore {
+@@ -3513,0 +3582,10 @@ impl DocumentCore {
 +        // why-hwp: HWP keeps deleted text inside its change range tags, as HWPX does. An
 +        // HWPX source still as loaded is written from the file read again with its hidden
 +        // changes kept, as `hwpx_document_for_export` does. An HWP source keeps the stored
@@ -106,18 +106,18 @@ index 8eb82cb838..a3682d61f8 100644
 +            Some(Err(error)) => tracked_text_error = Some(error.to_string()),
 +            None => {}
 +        }
-@@ -3252 +3330,4 @@ impl DocumentCore {
+@@ -3534 +3612,4 @@ impl DocumentCore {
 -        Ok(HwpExportSnapshot { document: snapshot })
 +        Ok(HwpExportSnapshot {
 +            document: snapshot,
 +            tracked_text_error,
 +        })
-@@ -3406,0 +3488,4 @@ impl DocumentCore {
+@@ -3688,0 +3770,4 @@ impl DocumentCore {
 +        // why-hwp: the same for an HWPX source, which has no raw streams to tell it unedited.
 +        if let Some(tracked) = self.hwpx_tracked_text_document() {
 +            return tracked?.hwpx_document_for_export(serialize);
 +        }
-@@ -4942,0 +5028,69 @@ mod set_document_tests {
+@@ -5271,0 +5357,69 @@ mod set_document_tests {
 +
 +// why-hwp: an HWPX with hidden tracked changes is exported from the file read again while
 +// it is still as loaded, and an edited one is not exported at all.
@@ -188,21 +188,21 @@ index 8eb82cb838..a3682d61f8 100644
 +    }
 +}
 diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
-index 21a0eb609d..ddb09b118b 100644
+index 3d261248bc..09fde43f0e 100644
 --- a/src/document_core/mod.rs
 +++ b/src/document_core/mod.rs
-@@ -374,0 +375,4 @@ pub struct DocumentCore {
+@@ -400,0 +401,4 @@ pub struct DocumentCore {
 +    /// why-hwp: for an HWPX `tracked_text_source`, digests of the model as loaded
 +    /// (`DocumentCore::tracked_text_digests`). HWPX has no raw streams whose seals
 +    /// would tell an unedited document.
 +    pub(crate) tracked_text_digests: Option<Vec<[u8; 32]>>,
-@@ -679,0 +684 @@ impl DocumentCore {
+@@ -747,0 +752 @@ impl DocumentCore {
 +            tracked_text_digests: None,
 diff --git a/src/model/document.rs b/src/model/document.rs
-index d9d0cf021d..fbe17e0836 100644
+index 98a42ddc39..56ec1e98df 100644
 --- a/src/model/document.rs
 +++ b/src/model/document.rs
-@@ -212,0 +213,35 @@ impl TrackChangeAuthor {
+@@ -228,0 +229,35 @@ impl TrackChangeAuthor {
 +impl TrackChange {
 +    /// why-hwp: the `HWPTAG_TRACK_CHANGE` record that [`Self::from_record`] reads.
 +    pub fn to_record(&self) -> Vec<u8> {
@@ -238,7 +238,7 @@ index d9d0cf021d..fbe17e0836 100644
 +    }
 +}
 +
-@@ -1243,0 +1279,37 @@ mod tests {
+@@ -1336,0 +1372,37 @@ mod tests {
 +
 +    // why-hwp: records Hancom Office wrote when it saved a public sample HWPX (t2, made by
 +    // why-hwp apply) as HWP, and records of rhwp samples/issue5169_viewtext_changetracking.hwp.
@@ -328,16 +328,16 @@ index 592a4941ab..9719dca6e0 100644
 +    }
 +}
 diff --git a/src/parser/hwpx/header.rs b/src/parser/hwpx/header.rs
-index 125e548e95..1d824f09f9 100644
+index dc85858e7f..0a0825b267 100644
 --- a/src/parser/hwpx/header.rs
 +++ b/src/parser/hwpx/header.rs
-@@ -202,0 +203,2 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
+@@ -204,0 +205,2 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
 +                    b"trackChange" => parse_track_change(e, &mut doc_info),
 +                    b"trackChangeAuthor" => parse_track_change_author(e, &mut doc_info),
-@@ -240,0 +243,2 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
+@@ -242,0 +245,2 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
 +                    b"trackChange" => parse_track_change(e, &mut doc_info),
 +                    b"trackChangeAuthor" => parse_track_change_author(e, &mut doc_info),
-@@ -389,0 +394,83 @@ fn parse_track_change_config(e: &quick_xml::events::BytesStart, doc_info: &mut D
+@@ -421,0 +426,83 @@ fn parse_track_change_config(e: &quick_xml::events::BytesStart, doc_info: &mut D
 +/// why-hwp: `<hh:trackChange>` into `DocInfo::track_changes` at its one-based `id`,
 +/// the index that `TcId` names. The reverse of the HWPX writer in
 +/// `serializer/hwpx/header.rs`: `parashapeID` is one lower than the HWP shape ID, and
@@ -421,7 +421,7 @@ index 125e548e95..1d824f09f9 100644
 +    );
 +}
 +
-@@ -2594,0 +2682,64 @@ mod tests {
+@@ -2591,0 +2679,64 @@ mod tests {
 +    // why-hwp: hh:trackChanges and hh:trackChangeAuthors as the t2 sample has them and as
 +    // Hancom Office writes shape changes (rhwp sample issue5169).
 +    #[test]
@@ -487,10 +487,10 @@ index 125e548e95..1d824f09f9 100644
 +    }
 +
 diff --git a/src/parser/hwpx/mod.rs b/src/parser/hwpx/mod.rs
-index 2da1258104..57ecfd87c4 100644
+index ab9a2d5a8c..2d4f35b277 100644
 --- a/src/parser/hwpx/mod.rs
 +++ b/src/parser/hwpx/mod.rs
-@@ -707 +707,6 @@ pub(crate) fn parse_hwpx_with_reservation(
+@@ -842 +842,6 @@ fn parse_hwpx_package(
 -        let projected_xml = tracking_visibility.project(&section_xml)?;
 +        // why-hwp: `with_tracked_text` keeps hidden tracked changes, as stored.
 +        let projected_xml = if crate::parser::KEEP_TRACKED_TEXT.with(|keep| keep.get()) {
@@ -499,7 +499,7 @@ index 2da1258104..57ecfd87c4 100644
 +            tracking_visibility.project(&section_xml)?
 +        };
 diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
-index ba81eab6e1..3caceb71c8 100644
+index 48f4dffeb1..c0e92e7b19 100644
 --- a/src/parser/hwpx/section.rs
 +++ b/src/parser/hwpx/section.rs
 @@ -30 +30 @@ use crate::model::paragraph::{
@@ -543,19 +543,19 @@ index ba81eab6e1..3caceb71c8 100644
 +                    }
 @@ -999,0 +1030 @@ fn parse_paragraph_body(
 +                        track.push_run(utf16_pos, ce);
-@@ -1172,0 +1204,5 @@ fn parse_paragraph_body(
+@@ -1184,0 +1216,5 @@ fn parse_paragraph_body(
 +    // why-hwp: change tracking is stored in HWP as range tags of this paragraph.
 +    if axis_5251 {
 +        track.map_positions(|pos| hwpx_map_std_pos_to_5251_axis(&text_parts, pos));
 +    }
 +    para.range_tags.extend(track.range_tags(para.char_count));
-@@ -1282,0 +1319,5 @@ fn parse_paragraph_body(
+@@ -1294,0 +1331,5 @@ fn parse_paragraph_body(
 +    // why-hwp: PARA_HEADER offset 22, joined to the paragraph before by a tracked
 +    // deletion of the break between them (`merged`).
 +    if merged {
 +        header_extra.extend_from_slice(&1u16.to_le_bytes());
 +    }
-@@ -2153,0 +2195,139 @@ const MARKPEN_END_PART: &str = "\u{0007}E";
+@@ -2165,0 +2207,139 @@ const MARKPEN_END_PART: &str = "\u{0007}E";
 +/// why-hwp: one `hp:insertBegin`, `hp:insertEnd`, `hp:deleteBegin` or `hp:deleteEnd`.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +struct TrackMarkPart {
@@ -695,20 +695,20 @@ index ba81eab6e1..3caceb71c8 100644
 +    }
 +}
 +
-@@ -2195,0 +2376,2 @@ struct ParsedTextContent {
+@@ -2207,0 +2388,2 @@ struct ParsedTextContent {
 +    /// why-hwp: change-tracking marks, each before character `.1` of part `.0`.
 +    track_marks: Vec<(usize, usize, TrackMarkPart)>,
-@@ -2240,0 +2423 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
+@@ -2252,0 +2435 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
 +    let mut track_marks = Vec::new();
-@@ -2287,0 +2471,5 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
+@@ -2299,0 +2483,5 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
 +                    b"insertBegin" | b"insertEnd" | b"deleteBegin" | b"deleteEnd" => {
 +                        if let Some(mark) = TrackMarkPart::read(local, ce) {
 +                            track_marks.push((parts.len(), text.chars().count(), mark));
 +                        }
 +                    }
-@@ -2368,0 +2557 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
+@@ -2380,0 +2569 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
 +        track_marks,
-@@ -8004,0 +8194,31 @@ mod tests {
+@@ -8073,0 +8263,31 @@ mod tests {
 +    // why-hwp: change marks become the range tags Hancom Office wrote in HWP for the same
 +    // HWPX (t2 sample, made by why-hwp apply): insertions and deletions by `Id`, then
 +    // character and paragraph shape changes; a `paraend="1"` deletion takes the break.
@@ -741,7 +741,7 @@ index ba81eab6e1..3caceb71c8 100644
 +    }
 +
 diff --git a/src/serializer/doc_info.rs b/src/serializer/doc_info.rs
-index fd35d9af85..1c6f05d9d7 100644
+index c2e1a48374..17ce2fd7bf 100644
 --- a/src/serializer/doc_info.rs
 +++ b/src/serializer/doc_info.rs
 @@ -273 +273,15 @@ pub(crate) fn try_serialize_doc_info<S: crate::storage::Storage>(
@@ -828,7 +828,7 @@ index fd35d9af85..1c6f05d9d7 100644
 +    w.write_u32(track_changes)?;
 +    w.write_u32(track_change_authors)?;
 diff --git a/src/serializer/doc_info/tests.rs b/src/serializer/doc_info/tests.rs
-index a9d1f461bb..228d7e1092 100644
+index 3cd10bf16d..b9dc27ec8b 100644
 --- a/src/serializer/doc_info/tests.rs
 +++ b/src/serializer/doc_info/tests.rs
 @@ -55,0 +56,101 @@ fn test_serialize_id_mappings_uses_modern_count_table_size() {

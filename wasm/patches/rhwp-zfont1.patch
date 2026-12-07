@@ -1,5 +1,5 @@
 # rhwp font supply for why-hwp: Times New Roman falls back to Tinos.
-# Base: rhwp 981ce66b4 (v0.9.1) after the source edits in wasm/patch-rhwp.sh and every
+# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and every
 # earlier wasm/patches/*.patch in name order; apply this after
 # rhwp-trackchange3.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
@@ -20,10 +20,10 @@
 #   (the local-substitute precedence rhwp v0.9.1 added). Hangul 2024 prints
 #   such a source with its own HFT program as a Type 3 font.
 diff --git a/src/renderer/font_environment.rs b/src/renderer/font_environment.rs
-index 2d5ccbfb46..3a37e2e0fa 100644
+index 9b6a3721df..b20a0352cc 100644
 --- a/src/renderer/font_environment.rs
 +++ b/src/renderer/font_environment.rs
-@@ -181,0 +182,17 @@ pub(crate) fn program_names(name: &str) -> Vec<String> {
+@@ -194,0 +195,17 @@ pub(crate) fn program_names(name: &str) -> Vec<String> {
 +/// why-hwp: the document's font names whose source is an HFT program.
 +pub(crate) fn hft_source_names(
 +    doc_info: &crate::model::document::DocInfo,
@@ -41,7 +41,7 @@ index 2d5ccbfb46..3a37e2e0fa 100644
 +        .collect()
 +}
 +
-@@ -300,2 +317,15 @@ impl FontEnvironment {
+@@ -360,2 +377,15 @@ impl FontEnvironment {
 -                let mut primary_names = program_names(&font.name);
 -                for name in program_names(primary) {
 +                // why-hwp: Hangul 2024 prints an HFT source with its own HFT
@@ -60,19 +60,19 @@ index 2d5ccbfb46..3a37e2e0fa 100644
 +                let mut primary_names = source_names(&font.name);
 +                for name in source_names(primary) {
 diff --git a/src/renderer/native_webfonts.rs b/src/renderer/native_webfonts.rs
-index 6a17dcf09a..cf23380e3a 100644
+index 3ac21d6606..9c7bf18ca6 100644
 --- a/src/renderer/native_webfonts.rs
 +++ b/src/renderer/native_webfonts.rs
-@@ -248 +248,5 @@ fn expected_kopub_hash(url: &str) -> Option<&'static str> {
+@@ -249 +249,5 @@ fn expected_kopub_hash(url: &str) -> Option<&'static str> {
 -        _ => None,
 +        _ => WHY_HWP_TINOS
 +            .files
 +            .iter()
 +            .find(|(file, _)| *file == url)
 +            .map(|(_, sha256)| *sha256),
-@@ -427,0 +432 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
+@@ -429,0 +434 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
 +    let hft_sources = super::font_environment::hft_source_names(doc_info);
-@@ -455,0 +461,18 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
+@@ -460,0 +466,18 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
 +        if rule.is_none() {
 +            let twin = [source.as_str()]
 +                .into_iter()
@@ -91,14 +91,14 @@ index 6a17dcf09a..cf23380e3a 100644
 +                }
 +            }
 +        }
-@@ -459 +482,3 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
+@@ -464 +487,3 @@ pub fn prepare(doc_info: &DocInfo, paths: &[PathBuf]) -> Result<NativeWebfontSup
 -        if substitute.iter().any(|face| present(face)) {
 +        // why-hwp: Hangul 2024 prints an HFT source with its own program, not
 +        // with the declared substitute, so an HFT source keeps this supply.
 +        if !hft_sources.contains(&source) && substitute.iter().any(|face| present(face)) {
-@@ -747,0 +773 @@ pub fn why_hwp_known_url(url: &str) -> bool {
+@@ -784,0 +810 @@ pub fn why_hwp_known_url(url: &str) -> bool {
 +    sources.extend(WHY_HWP_TINOS.files.iter().map(|(url, _)| (*url).to_owned()));
-@@ -805,0 +832,86 @@ fn why_hwp_write(path: &Path, data: &[u8]) -> Result<(), String> {
+@@ -842,0 +869,86 @@ fn why_hwp_write(path: &Path, data: &[u8]) -> Result<(), String> {
 +
 +/// A free font family with the advance widths of a font that is not free to
 +/// redistribute, so that text keeps its line breaks and positions.
