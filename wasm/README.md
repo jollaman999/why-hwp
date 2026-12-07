@@ -254,7 +254,7 @@ HWPX and ignores the change marks of HWPX. rhwp left change tracking out of its
 1.0.0 scope (edwardkim/rhwp#8022), so why-hwp carries four patches, applied
 after the layout patches and following the same rules. Each was checked against
 what Hancom Office 2024 writes from the same input, using rhwp's public sample
-`issue5169_viewtext_changetracking.hwp` (229 tracked changes), a
+`issue5169_viewtext_changetracking.hwp` (229 change records), a
 public HWP with 30 and an HWPX made with `why-hwp apply` (4).
 
 `patches/rhwp-trackchange.patch` carries tracked changes from HWP into HWPX.
@@ -266,7 +266,7 @@ character (0x12) and paragraph (0x13) shape change tags become
 `hh:trackChangeAuthors`, and a paragraph joined by a tracked deletion of the
 break before it is written `merged="1"`. rhwp leaves hidden tracked changes out
 of the document it lays out, so an export of a document that is still as
-loaded reads the file again with them kept. The 229 and 30 changes, which
+loaded reads the file again with them kept. The 229 and 30 change records, which
 became 0 before, are kept, and `why-hwp text -view markup` of the HWPX is the
 same as of the HWPX Hancom Office saves from the same HWP.
 
@@ -292,7 +292,7 @@ was edited after loading and its hidden tracked changes cannot be written".
 `why-hwp convert` does not edit, so this guards other uses of the library. The
 4-change HWPX becomes an HWP that Hancom Office opens with the same 4 changes,
 deleted text not joined to the text around it, and HWP to HWPX to HWP keeps the
-229 and 30.
+229 and 30 change records.
 
 `rhwp-ztrackchange4.patch`, which wrote the memo shape a section uses
 (`secPr/@memoShapeIDRef`) into the HWP section definition at byte 30, is gone
@@ -300,7 +300,7 @@ since rhwp v0.9.1, which writes it there itself (rhwp commit d7873c65b).
 
 `patches/rhwp-ztrackchange5.patch`, applied after the other change-tracking patches, pairs an HWPX `fieldEnd`
 with the open `fieldBegin` whose id is its `beginIDRef`. It closed the last
-open one, so in the HWPX Hancom Office saves from the 229-change sample, where
+open one, so in the HWPX Hancom Office saves from the 229-change-record sample, where
 memo 1 and memo 3 begin in the same paragraph and memo 1 ends there, the end
 went to memo 3 in the HWP and the HWPX written from it. Hancom Office now reads
 the end as memo 1's, as in the HWP it writes itself. Of the 18 documents no

@@ -392,6 +392,42 @@ func TestTrackedChanges(t *testing.T) {
 	}
 }
 
+// Every insertion and deletion range of a section that covers something is
+// a tracked change, in a cell paragraph too. Other range tags, reversed and
+// empty ranges are not, and neither is a range over only the paragraph end
+// character that does not take the break.
+func TestChangeMarks(t *testing.T) {
+	cell := &node{record: record{tag: tagCtrlHeader}, kids: []*node{
+		trackedPara(units("cell"), [][3]uint32{{rangeInsert, 0, 4}}),
+	}}
+	for _, tc := range []struct {
+		tags [][3]uint32
+		want int
+	}{
+		{[][3]uint32{{rangeDelete, 2, 5}, {rangeInsert, 0, 2}}, 2},
+		{[][3]uint32{{rangeInsert, 2, 3}, {0x12, 0, 3}}, 1},
+		{[][3]uint32{{rangeDelete, 3, 1}}, 0},
+		{[][3]uint32{{rangeInsert, 2, 2}}, 0},
+		{[][3]uint32{{rangeInsert, 0, 1}, {rangeDelete, 4, 5}}, 1},
+		{[][3]uint32{{rangeDelete, 4, 5}}, 1},
+		{nil, 0},
+	} {
+		if n := changeMarks([]*node{trackedPara(units("ABCD"), tc.tags)}); n != tc.want {
+			t.Errorf("changeMarks(%v) = %d, want %d", tc.tags, n, tc.want)
+		}
+	}
+	all := []*node{
+		trackedPara(units("ABCD"), [][3]uint32{{rangeDelete, 2, 5}, {rangeInsert, 0, 2}}),
+		trackedPara(append([]uint16{11, 0, 0, 0, 0, 0, 0, 11}, units("")...), [][3]uint32{{rangeDelete, 0, 9}}, cell),
+	}
+	if n := changeMarks(all); n != 4 {
+		t.Errorf("changeMarks of a section = %d, want 4", n)
+	}
+	if n := changeMarks(nil); n != 0 {
+		t.Errorf("changeMarks(nil) = %d, want 0", n)
+	}
+}
+
 // A ViewText section that holds paragraph records is read instead of the
 // BodyText one; anything else there falls back to BodyText.
 func TestSectionStream(t *testing.T) {

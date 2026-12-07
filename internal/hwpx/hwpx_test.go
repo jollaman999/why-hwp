@@ -135,7 +135,7 @@ func TestStructure(t *testing.T) {
 		`</hh:refList></hh:head>`
 	nested := `<hp:tbl rowCnt="1" colCnt="2"><hp:tr>` + tc(0, 0, p(ht("안1"))) + tc(0, 1, p(ht("안2 (B)"))) + `</hp:tr></hp:tbl>`
 	sec1 := `<hs:sec ` + ns + `>` +
-		p(ht("머리")+`<hp:ctrl><hp:header><hp:subList>`+p(ht("머리말 글"))+`</hp:subList></hp:header></hp:ctrl>`) +
+		p(ht("머리")+`<hp:ctrl><hp:header><hp:subList>`+p(ht("머리말 글")+`<hp:deleteBegin Id="2" TcId="2"/>`+ht("지움")+`<hp:deleteEnd Id="2" TcId="2"/>`)+`</hp:subList></hp:header></hp:ctrl>`) +
 		p(ht(`가<hp:tab width="100"/>나<hp:lineBreak/>다`)) +
 		p(`<hp:insertBegin Id="1" TcId="1"/>`+ht("넣음")+`<hp:insertEnd Id="1" TcId="1"/>`+
 			`<hp:ctrl><hp:footNote><hp:subList>`+p(ht("각주 글"))+`</hp:subList></hp:footNote></hp:ctrl>`) +
@@ -212,6 +212,44 @@ func TestStructure(t *testing.T) {
 	}
 	if len(s.OwnerMarks) != 2 || s.OwnerMarks[0].Mark != "(A)" || s.OwnerMarks[1].Locs[0] != "s0/p3/t0/r0/c2/p1/t0/r0/c1" {
 		t.Errorf("owner marks = %+v", s.OwnerMarks)
+	}
+}
+
+// A tracked change is a begin marker whose range covers text, an object or
+// the paragraph break. An empty range that does not take the break is not
+// one, wherever its end marker is; a range never closed is.
+func TestChangeMarks(t *testing.T) {
+	ins := func(id, tc, paraend string) (string, string) {
+		return `<hp:insertBegin Id="` + id + `" TcId="` + tc + `"/>`, `<hp:insertEnd Id="` + id + `" TcId="` + tc + `" paraend="` + paraend + `"/>`
+	}
+	b1, e1 := ins("1", "1", "0")
+	b2, e2 := ins("2", "2", "1")
+	b3, e3 := ins("3", "1", "0")
+	del := `<hp:deleteBegin Id="4" TcId="2"/>` + ht("지움") + `<hp:deleteEnd Id="4" TcId="2" paraend="0"/>`
+	for _, tc := range []struct {
+		name, body string
+		tc         map[string]bool
+		want       int
+	}{
+		{"text", p(ht(b1 + "넣음" + e1)), nil, 1},
+		{"empty", p(ht("앞" + b1 + e1 + "뒤")), nil, 0},
+		{"empty across runs", p(ht(b1) + `</hp:run><hp:run>` + ht(e1)), nil, 0},
+		{"break", p(ht("글" + b2 + e2)), nil, 1},
+		{"object", p(ht(b1 + `<hp:tab width="100"/>` + e1)), nil, 1},
+		{"across paragraphs", p(ht(b1+"가")) + p(ht("나"+e1)), nil, 1},
+		{"never closed", p(ht(b1 + "가")), nil, 1},
+		{"deletion inside an insertion", p(ht(b1+"가") + del + ht(e1)), nil, 2},
+		{"in a header", p(`<hp:ctrl><hp:header><hp:subList>` + p(ht(b3+"머리"+e3)) + `</hp:subList></hp:header></hp:ctrl>`), nil, 1},
+		{"entries 1", p(ht(b1+"가"+e1) + del + ht(b3+"나"+e3)), map[string]bool{"1": true}, 2},
+		{"entries 2", p(ht(b1+"가"+e1) + del + ht(b3+"나"+e3)), map[string]bool{"2": true}, 1},
+	} {
+		n, err := ChangeMarks(strings.NewReader(`<hs:sec `+ns+`>`+tc.body+`</hs:sec>`), tc.tc)
+		if err != nil || n != tc.want {
+			t.Errorf("%s: ChangeMarks = %d, %v; want %d", tc.name, n, err, tc.want)
+		}
+	}
+	if _, err := ChangeMarks(strings.NewReader(`<hs:sec `+ns+`><hp:p><hp:t>가</hp:`), nil); err == nil {
+		t.Error("truncated section: no error")
 	}
 }
 

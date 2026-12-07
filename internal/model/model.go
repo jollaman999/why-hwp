@@ -98,7 +98,7 @@ type Summary struct {
 	Paragraphs   int         `json:"paragraphs"` // top-level paragraphs only
 	Tables       []Table     `json:"tables"`
 	Memos        []Memo      `json:"memos"`
-	TrackChanges int         `json:"trackChanges"` // hwpx: hh:trackChange entries, hwp: max(ID_MAPPINGS[16], TRACK_CHANGE records), docx: w:ins + w:del
+	TrackChanges int         `json:"trackChanges"` // changes marked in the text: hwpx: hp:insertBegin + hp:deleteBegin, hwp: insertion and deletion range tags, both without empty ranges; docx: w:ins + w:del
 	ParaShapes   int         `json:"paraShapes"`   // hwpx: hh:paraPr entries, hwp: PARA_SHAPE records
 	CharShapes   int         `json:"charShapes"`   // hwpx: hh:charPr entries, hwp: CHAR_SHAPE records
 	Styles       []Style     `json:"styles"`

@@ -144,10 +144,15 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, "%s: %v", in, err)
 	}
+	pre, err := parseHWPX(data)
+	if err != nil {
+		return fail(1, "%s: %v", in, err)
+	}
+	converted := -1
 	if orig == nil {
-		if orig, err = parseHWPX(data); err != nil {
-			return fail(1, "%s: %v", in, err)
-		}
+		orig = pre
+	} else {
+		converted = pre.Summary.TrackChanges
 	}
 	edited, err := parseHWPX(res.Data)
 	if err != nil {
@@ -161,11 +166,11 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, "%s: count tracked changes in the output: %v", in, err)
 	}
-	converted := -1
-	if isHWP {
-		converted = len(inIDs)
+	added, err := marksOf(res.Data, newIDs(inIDs, outIDs))
+	if err != nil {
+		return fail(1, "%s: count tracked changes in the output: %v", in, err)
 	}
-	if err := editTrackChangeLoss(orig.Summary.TrackChanges, newIDs(inIDs, outIDs), edited.Summary.TrackChanges, converted); err != nil {
+	if err := editTrackChangeLoss(orig.Summary.TrackChanges, added, edited.Summary.TrackChanges, converted); err != nil {
 		return fail(1, "%s: %v", in, err)
 	}
 	if err := writeFileAtomic(*out, res.Data); err != nil {
@@ -242,7 +247,7 @@ func editTrackChangeLoss(in, added, out, converted int) error {
 }
 
 // trackChangeIDs lists the ids of the tracked-change entries in the header
-// of an HWPX package held in memory, the entries the HWPX reader counts.
+// of an HWPX package held in memory, the entries change marks point to.
 func trackChangeIDs(pkg []byte) ([]string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(pkg), int64(len(pkg)))
 	if err != nil {
@@ -278,22 +283,56 @@ func trackChangeIDs(pkg []byte) ([]string, error) {
 	}
 }
 
-// newIDs counts the ids in out that are not in in, each id in in matching
+// newIDs lists the ids in out that are not in in, each id in in matching
 // one in out.
-func newIDs(in, out []string) int {
+func newIDs(in, out []string) []string {
 	left := map[string]int{}
 	for _, id := range in {
 		left[id]++
 	}
-	n := 0
+	var ids []string
 	for _, id := range out {
 		if left[id] > 0 {
 			left[id]--
 			continue
 		}
-		n++
+		ids = append(ids, id)
 	}
-	return n
+	return ids
+}
+
+// marksOf counts the tracked changes in the sections of an HWPX package
+// held in memory whose markers point to one of the header entries ids, as
+// the HWPX reader counts them.
+func marksOf(pkg []byte, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	zr, err := zip.NewReader(bytes.NewReader(pkg), int64(len(pkg)))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, f := range zr.File {
+		if !strings.HasPrefix(f.Name, "Contents/section") || !strings.HasSuffix(f.Name, ".xml") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return 0, err
+		}
+		m, err := hwpx.ChangeMarks(rc, want)
+		rc.Close()
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", f.Name, err)
+		}
+		n += m
+	}
+	return n, nil
 }
 
 // parseHWPX reads an HWPX package held in memory.

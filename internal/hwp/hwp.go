@@ -53,12 +53,10 @@ const (
 // Record tags (4.1, tables 13 and 57): HWPTAG_BEGIN is 0x010.
 const (
 	tagBegin        = 0x010
-	tagIDMappings   = tagBegin + 1
 	tagBinData      = tagBegin + 2
 	tagCharShape    = tagBegin + 5
 	tagParaShape    = tagBegin + 9
 	tagStyle        = tagBegin + 10
-	tagTrackChange  = tagBegin + 80
 	tagParaHeader   = tagBegin + 50
 	tagParaText     = tagBegin + 51
 	tagParaRangeTag = tagBegin + 54
@@ -76,10 +74,6 @@ const (
 	rangeInsert = 0x10
 	rangeDelete = 0x11
 )
-
-// idMapTrackChange is the index of the track-change count in
-// HWPTAG_ID_MAPPINGS (table 16, file version 5.0.3 revision 2 and later).
-const idMapTrackChange = 16
 
 // Control ids are MAKE_4CHID(a, b, c, d) = a<<24 | b<<16 | c<<8 | d (4.3.9).
 func ctrlID(s string) uint32 {
@@ -177,7 +171,9 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		w.section(i, buildTree(recs))
+		tree := buildTree(recs)
+		w.section(i, tree)
+		sum.TrackChanges += changeMarks(tree)
 	}
 	w.pairMemos()
 
@@ -307,13 +303,8 @@ func buildTree(recs []record) []*node {
 }
 
 func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum *model.Summary) error {
-	trackChanges := 0
 	for _, r := range recs {
 		switch r.tag {
-		case tagIDMappings:
-			if len(r.data) >= 4*(idMapTrackChange+1) {
-				trackChanges = int(int32(binary.LittleEndian.Uint32(r.data[4*idMapTrackChange:])))
-			}
 		case tagCharShape:
 			sum.CharShapes++
 		case tagParaShape:
@@ -330,14 +321,36 @@ func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum 
 				return err
 			}
 			sum.BinData = append(sum.BinData, bi)
-		case tagTrackChange:
-			sum.TrackChanges++
 		}
 	}
-	if trackChanges > sum.TrackChanges {
-		sum.TrackChanges = trackChanges
-	}
 	return nil
+}
+
+// changeMarks counts the tracked insertion and deletion range tags, as
+// paraChanges reads them, of every paragraph under nodes, those of cells,
+// headers and other objects included. A range that covers nothing is not
+// counted, and neither are the DocInfo TRACK_CHANGE records the tags point
+// to. The paragraph end character counts only for a range that takes the
+// break: the HWPX export writes any other range over it as an empty range
+// that does not take the break, which Hwp drops when it saves.
+func changeMarks(nodes []*node) int {
+	n := 0
+	for _, nd := range nodes {
+		if nd.tag == tagParaHeader {
+			cs := paraChanges(nd)
+			for _, r := range cs.ranges {
+				end := r.end
+				if cs.brk == 0 && len(nd.data) >= 4 && end == binary.LittleEndian.Uint32(nd.data)&0x7fffffff {
+					end--
+				}
+				if r.start < end {
+					n++
+				}
+			}
+		}
+		n += changeMarks(nd.kids)
+	}
+	return n
 }
 
 // parseStyle reads HWPTAG_STYLE (4.2.11, table 47): local name, English

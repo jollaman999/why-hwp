@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -158,22 +159,22 @@ func TestTrackChangeCheck(t *testing.T) {
 	}{
 		{sampleHWP, 0},
 		{sampleHWPX, 0},
-		{tracked, 2},
-		{again, 2},
-		{misnamed, 2},
+		{tracked, 13},
+		{again, 13},
+		{misnamed, 13},
 	} {
 		if n, err := trackChangeCount(tc.name, time.Minute); err != nil || n != tc.n {
 			t.Errorf("trackChangeCount(%s) = %d, %v; want %d", tc.name, n, err, tc.n)
 		}
 	}
 	info, _ := runOK(t, "info", tracked)
-	if !strings.Contains(info, "track changes  2\n") {
-		t.Errorf("info of %s does not say 2 tracked changes:\n%s", tracked, info)
+	if !strings.Contains(info, "track changes  13\n") {
+		t.Errorf("info of %s does not say 13 tracked changes:\n%s", tracked, info)
 	}
 
-	for _, want := range []int{0, 1, 2} {
+	for _, want := range []int{0, 12, 13} {
 		if err := checkTrackChanges(want, tracked, time.Minute); err != nil {
-			t.Errorf("input %d, output 2: %v", want, err)
+			t.Errorf("input %d, output 13: %v", want, err)
 		}
 	}
 	err := checkTrackChanges(2, sampleHWPX, time.Minute)
@@ -185,6 +186,149 @@ func TestTrackChangeCheck(t *testing.T) {
 	}
 	if err := trackChangeLoss(229, 229); err != nil {
 		t.Errorf("input 229, output 229: %v", err)
+	}
+}
+
+// trackedHWPX writes an HWPX file whose header has one hh:trackChange entry
+// per defs item ("Insert" or "Delete" and a date) and whose text has one
+// change mark per marks item, the id of the entry it points to. The marks
+// are spread over the body of section 0, a table cell in it and the page
+// header of section 1.
+func trackedHWPX(t *testing.T, name string, defs [][2]string, marks []int) string {
+	t.Helper()
+	const ns = `xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"`
+	var head strings.Builder
+	fmt.Fprintf(&head, `<hh:head %s><hh:refList><hh:trackChanges itemCnt="%d">`, ns, len(defs))
+	for i, d := range defs {
+		fmt.Fprintf(&head, `<hh:trackChange type="%s" date="%s" authorID="1" hide="0" id="%d"/>`, d[0], d[1], i+1)
+	}
+	head.WriteString(`</hh:trackChanges></hh:refList></hh:head>`)
+	para := func(i, tc int) string {
+		kind := "insert"
+		if defs[tc-1][0] == "Delete" {
+			kind = "delete"
+		}
+		return fmt.Sprintf(`<hp:p><hp:run><hp:t><hp:%sBegin Id="%d" TcId="%d"/>글%d<hp:%sEnd Id="%d" TcId="%d" paraend="0"/></hp:t></hp:run></hp:p>`,
+			kind, i+1, tc, i, kind, i+1, tc)
+	}
+	var body, cell, header string
+	for i, tc := range marks {
+		switch {
+		case i < len(marks)-4:
+			body += para(i, tc)
+		case i < len(marks)-2:
+			cell += para(i, tc)
+		default:
+			header += para(i, tc)
+		}
+	}
+	sec0 := `<hs:sec ` + ns + `>` + body +
+		`<hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList>` + cell +
+		`</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>`
+	sec1 := `<hs:sec ` + ns + `><hp:p><hp:run><hp:ctrl><hp:header><hp:subList>` + header +
+		`</hp:subList></hp:header></hp:ctrl><hp:t>둘째</hp:t></hp:run></hp:p></hs:sec>`
+
+	path := filepath.Join(t.TempDir(), name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, part := range [][2]string{
+		{"mimetype", "application/hwp+zip"},
+		{"Contents/header.xml", head.String()},
+		{"Contents/section0.xml", sec0},
+		{"Contents/section1.xml", sec1},
+	} {
+		w, err := zw.Create(part[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(part[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Tracked changes are counted by the change marks in the text, not by the
+// header entries they point to. Hancom Office merges entries with the same
+// type, date and author when it saves, so an output with 5 entries where
+// the input had 13 but with every mark kept passes the check of convert;
+// an output that lost a mark does not.
+func TestTrackChangeMarks(t *testing.T) {
+	engineEnv(t)
+	const d1, d2, d3 = "2026-01-02T03:04:05Z", "2026-01-03T03:04:05Z", "2026-01-04T03:04:05Z"
+	defs := [][2]string{
+		{"Insert", d1}, {"Delete", d1}, {"Insert", d1}, {"Insert", d2}, {"Delete", d2},
+		{"Insert", d1}, {"Delete", d1}, {"Insert", d3}, {"Insert", d3}, {"Delete", d2},
+		{"Insert", d2}, {"Delete", d1}, {"Insert", d3},
+	}
+	merged := [][2]string{{"Insert", d1}, {"Delete", d1}, {"Insert", d2}, {"Delete", d2}, {"Insert", d3}}
+	to := []int{0, 1, 2, 1, 3, 4, 1, 2, 5, 5, 4, 3, 2, 5}
+	marks := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1, 4}
+	var kept []int
+	for _, tc := range marks {
+		kept = append(kept, to[tc])
+	}
+	in := trackedHWPX(t, "in.hwpx", defs, marks)
+	same := trackedHWPX(t, "same.hwpx", merged, kept)
+	lost := trackedHWPX(t, "lost.hwpx", merged, kept[1:])
+
+	for _, tc := range []struct {
+		name       string
+		entries, n int
+	}{
+		{in, 13, 15},
+		{same, 5, 15},
+		{lost, 5, 14},
+	} {
+		b, err := os.ReadFile(tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids, err := trackChangeIDs(b); err != nil || len(ids) != tc.entries {
+			t.Errorf("%s: %d header entries, %v; want %d", filepath.Base(tc.name), len(ids), err, tc.entries)
+		}
+		if n, err := trackChangeCount(tc.name, time.Minute); err != nil || n != tc.n {
+			t.Errorf("trackChangeCount(%s) = %d, %v; want %d", filepath.Base(tc.name), n, err, tc.n)
+		}
+	}
+
+	want, err := trackChangeCount(in, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(out string) error { return checkTrackChanges(want, out, time.Minute) }
+	copyFrom := func(src string) func(string) (hancom.Result, error) {
+		return func(out string) (hancom.Result, error) {
+			b, err := os.ReadFile(src)
+			if err != nil {
+				return hancom.Result{}, err
+			}
+			return hancom.Result{}, os.WriteFile(out, b, 0o644)
+		}
+	}
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "same.hwpx")
+	if _, err := convertChecked(dst, hancom.HWPX, false, check, copyFrom(same)); err != nil {
+		t.Errorf("merged entries, same marks: %v", err)
+	} else if _, err := os.Stat(dst); err != nil {
+		t.Errorf("merged entries, same marks: output not kept: %v", err)
+	}
+	dst = filepath.Join(dir, "lost.hwpx")
+	_, err = convertChecked(dst, hancom.HWPX, false, check, copyFrom(lost))
+	if want := "tracked changes lost: input 15, output 14; the output is not kept"; err == nil || err.Error() != want {
+		t.Errorf("one mark lost: %v, want %q", err, want)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Errorf("one mark lost: output kept: %v", err)
 	}
 }
 

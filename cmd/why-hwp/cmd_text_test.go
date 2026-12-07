@@ -245,7 +245,7 @@ func TestTextViewsOfApply(t *testing.T) {
 	if code := run([]string{"info", tracked}, &out, &errOut); code != 0 {
 		t.Fatalf("info: exit code = %d (stderr %q)", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "track changes  2\n  view\taccepted\n") || strings.Contains(out.String(), "(A)\t") {
+	if !strings.Contains(out.String(), "track changes  13\n  view\taccepted\n") || strings.Contains(out.String(), "(A)\t") {
 		t.Errorf("info:\n%s", out.String())
 	}
 }

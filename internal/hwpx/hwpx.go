@@ -63,6 +63,11 @@ func Parse(zr *zip.Reader) (*model.Document, error) {
 		if err := readSection(f, i, doc); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+		n, err := changeMarks(f)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		sum.TrackChanges += n
 	}
 	for _, b := range doc.Blocks {
 		if b.Kind == model.KindPara {
@@ -195,8 +200,6 @@ func readHeader(f *zip.File, sum *model.Summary) error {
 			sum.ParaShapes++
 		case "charPr":
 			sum.CharShapes++
-		case "trackChange":
-			sum.TrackChanges++
 		case "style":
 			sum.Styles = append(sum.Styles, model.Style{
 				ID:      attr(se, "id"),
@@ -204,6 +207,87 @@ func readHeader(f *zip.File, sum *model.Summary) error {
 				Name:    attr(se, "name"),
 				EngName: attr(se, "engName"),
 			})
+		}
+	}
+}
+
+// changeMarks counts the tracked insertions and deletions of one section
+// as ChangeMarks does.
+func changeMarks(f *zip.File) (int, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
+	return ChangeMarks(rc, nil)
+}
+
+// ChangeMarks counts the tracked insertions and deletions in the section
+// XML read from r, those in cells, headers and other objects included: one
+// per hp:insertBegin or hp:deleteBegin. An empty range, whose end marker of
+// the same Id follows with no text or object between and does not take the
+// paragraph break, is not counted, and neither are the hh:trackChange
+// entries of the header the markers point to. When tc is not nil, only the
+// markers whose TcId is in tc are counted.
+func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
+	dec := xml.NewDecoder(r)
+	type mark struct{ kind, id string }
+	open := map[mark]bool{} // open ranges, true once they cover something
+	tcOf := map[mark]string{}
+	n, inText := 0, 0
+	count := func(m mark) {
+		if tc == nil || tc[tcOf[m]] {
+			n++
+		}
+	}
+	covered := func() {
+		for m := range open {
+			open[m] = true
+		}
+	}
+	for {
+		tok, err := dec.RawToken()
+		if err == io.EOF {
+			for m := range open {
+				count(m)
+			}
+			return n, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "insertBegin", "deleteBegin":
+				m := mark{strings.TrimSuffix(t.Name.Local, "Begin"), attr(t, "Id")}
+				if _, ok := open[m]; ok {
+					count(m)
+				}
+				open[m] = false
+				tcOf[m] = attr(t, "TcId")
+			case "insertEnd", "deleteEnd":
+				m := mark{strings.TrimSuffix(t.Name.Local, "End"), attr(t, "Id")}
+				if c, ok := open[m]; ok {
+					if c || attr(t, "paraend") == "1" {
+						count(m)
+					}
+					delete(open, m)
+				}
+			case "t":
+				inText++
+			case "run":
+			default:
+				covered()
+			}
+		case xml.EndElement:
+			if t.Name.Local == "t" && inText > 0 {
+				inText--
+			}
+		case xml.CharData:
+			if inText > 0 && len(t) > 0 {
+				covered()
+			}
 		}
 	}
 }

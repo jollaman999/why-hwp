@@ -199,14 +199,34 @@ func TestEditTrackChangeLoss(t *testing.T) {
 	if len(orig) != 0 || len(first) != 2 || len(second) != 4 {
 		t.Fatalf("ids: sample %q, tracked %q, again %q", orig, first, second)
 	}
-	if n := newIDs(orig, first); n != 2 {
-		t.Errorf("added to the sample = %d, want 2", n)
+	if got := newIDs(orig, first); strings.Join(got, ",") != strings.Join(first, ",") {
+		t.Errorf("added to the sample = %q, want %q", got, first)
 	}
-	if n := newIDs(first, second); n != 2 {
-		t.Errorf("added to tracked = %d, want 2", n)
+	if got := newIDs(first, second); strings.Join(got, ",") != strings.Join(second[2:], ",") {
+		t.Errorf("added to tracked = %q, want %q", got, second[2:])
 	}
-	if n := newIDs([]string{"1", "1", "2"}, []string{"1", "2", "2", "3"}); n != 2 {
-		t.Errorf("newIDs with repeated ids = %d, want 2", n)
+	if got := newIDs([]string{"1", "1", "2"}, []string{"1", "2", "2", "3"}); strings.Join(got, ",") != "2,3" {
+		t.Errorf("newIDs with repeated ids = %q, want [2 3]", got)
+	}
+	marks := func(name string, ids []string) int {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := marksOf(b, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := marks(tracked, newIDs(orig, first)); n != 13 {
+		t.Errorf("marks added to the sample = %d, want 13", n)
+	}
+	if n := marks(again, newIDs(first, second)); n != 2 {
+		t.Errorf("marks added to tracked = %d, want 2", n)
+	}
+	if n := marks(again, nil); n != 0 {
+		t.Errorf("marks of no entries = %d, want 0", n)
 	}
 
 	for _, tc := range []struct {

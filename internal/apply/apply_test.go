@@ -560,7 +560,7 @@ func TestHeader(t *testing.T) {
 	if !strings.Contains(h, want) {
 		t.Errorf("header lacks\n%s", want)
 	}
-	if n := parse(t, res.Data).Summary.TrackChanges; n != 2 {
+	if n := parse(t, res.Data).Summary.TrackChanges; n != 3 {
 		t.Errorf("trackChanges = %d", n)
 	}
 

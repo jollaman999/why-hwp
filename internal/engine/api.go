@@ -230,8 +230,9 @@ func parseRendered(b []byte, dir string) (rendered, error) {
 
 // TrackChanges returns the number of tracked changes in the HWP document at
 // in, HWP 3.0 files and distribution documents included: the TRACK_CHANGE
-// records of its DocInfo, as 'why-hwp info' counts an HWP file. The engine
-// does not read the change marks of HWPX, so any other format is an error.
+// records of its DocInfo. 'why-hwp info' counts the change ranges of the
+// text instead, so the two counts of one file can differ. The engine does
+// not read the change marks of HWPX, so any other format is an error.
 // A done ctx returns at once, as in Convert.
 func TrackChanges(ctx context.Context, in string) (int, error) {
 	e, err := loadRunner(ctx)
