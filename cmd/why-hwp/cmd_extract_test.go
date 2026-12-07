@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jollaman999/why-hwp/internal/engine"
 	"github.com/jollaman999/why-hwp/internal/extract"
 )
 
@@ -99,6 +101,11 @@ func TestExtractHWP(t *testing.T) {
 	if text, _ := runOK(t, "text", out); text != samplePage2Text {
 		t.Errorf("text:\n%s\nwant:\n%s", text, samplePage2Text)
 	}
+	// A page the document does not have fails before the conversion.
+	code, _, msg := runCode("extract", "-pages", "3", "-o", filepath.Join(t.TempDir(), "p3.hwpx"), sampleHWP)
+	if code != 1 || !strings.Contains(msg, "page 3: the document has 2 pages") || strings.Contains(msg, "converted ") {
+		t.Errorf("-pages 3: exit %d, stderr %q", code, msg)
+	}
 	assertEmptyDir(t, tmp)
 }
 
@@ -114,5 +121,28 @@ func TestExtractNoPageMap(t *testing.T) {
 	}
 	if _, err := os.Stat(out); err == nil {
 		t.Error("output written")
+	}
+}
+
+// The engine's page map reaches package extract field for field.
+func TestEnginePageMap(t *testing.T) {
+	got := enginePageMap(&engine.PageMapResult{Pages: []engine.PageMapPage{
+		{Page: 1, Section: 0, Items: []engine.PageMapItem{{Kind: "para", Para: 0}, {Kind: "para", Para: 1, Partial: true}}},
+		{Page: 2, Section: 1, Items: []engine.PageMapItem{
+			{Kind: "table", Para: 4, Control: 2, RowStart: 3, RowEnd: 7, HeaderRows: 1, Cells: []engine.PageMapCell{
+				{Row: 3, Col: 0, Empty: true}, {Row: 3, Col: 1, ParaFirst: 2, ParaLast: 5}}},
+			{Kind: "other", Para: 5},
+		}},
+	}})
+	want := &extract.PageMap{Pages: []extract.Page{
+		{Page: 1, Section: 0, Items: []extract.Item{{Kind: extract.KindPara, Para: 0}, {Kind: extract.KindPara, Para: 1, Partial: true}}},
+		{Page: 2, Section: 1, Items: []extract.Item{
+			{Kind: extract.KindTable, Para: 4, Control: 2, RowStart: 3, RowEnd: 7, HeaderRows: 1, Cells: []extract.Cell{
+				{Row: 3, Col: 0, Empty: true}, {Row: 3, Col: 1, ParaFirst: 2, ParaLast: 5}}},
+			{Kind: extract.KindOther, Para: 5},
+		}},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }

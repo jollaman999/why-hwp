@@ -38,12 +38,14 @@ type Item struct {
 
 // Cell is a table cell whose content is split between pages: on this page
 // only its paragraphs ParaFirst to ParaLast (both included) are shown.
-// Row and Col are the cell's address in the table.
+// Row and Col are the cell's address in the table. Empty means the page
+// shows no line of the cell; ParaFirst and ParaLast then mean nothing.
 type Cell struct {
-	Row       int `json:"row"`
-	Col       int `json:"col"`
-	ParaFirst int `json:"para_first"`
-	ParaLast  int `json:"para_last"`
+	Row       int  `json:"row"`
+	Col       int  `json:"col"`
+	ParaFirst int  `json:"para_first"`
+	ParaLast  int  `json:"para_last"`
+	Empty     bool `json:"empty,omitempty"`
 }
 
 // Item kinds.

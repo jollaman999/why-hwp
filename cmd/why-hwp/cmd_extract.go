@@ -23,7 +23,29 @@ func init() {
 // pageMap returns the page map of a document as the built-in engine lays
 // it out. Tests replace it.
 var pageMap = func(ctx context.Context, in string) (*extract.PageMap, error) {
-	return nil, errors.New("the built-in engine has no page map command")
+	m, err := engine.PageMap(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return enginePageMap(m), nil
+}
+
+// enginePageMap is the engine's page map in the form package extract reads.
+func enginePageMap(m *engine.PageMapResult) *extract.PageMap {
+	pm := &extract.PageMap{Pages: make([]extract.Page, len(m.Pages))}
+	for i, p := range m.Pages {
+		items := make([]extract.Item, len(p.Items))
+		for j, it := range p.Items {
+			var cells []extract.Cell
+			for _, c := range it.Cells {
+				cells = append(cells, extract.Cell{Row: c.Row, Col: c.Col, ParaFirst: c.ParaFirst, ParaLast: c.ParaLast, Empty: c.Empty})
+			}
+			items[j] = extract.Item{Kind: it.Kind, Para: it.Para, Partial: it.Partial, Control: it.Control,
+				RowStart: it.RowStart, RowEnd: it.RowEnd, HeaderRows: it.HeaderRows, Cells: cells}
+		}
+		pm.Pages[i] = extract.Page{Page: p.Page, Section: p.Section, Items: items}
+	}
+	return pm
 }
 
 func runExtract(args []string, stdout, stderr io.Writer) int {
@@ -104,6 +126,11 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, "%s: page map: %v", in, timedOut(err))
 	}
+	for _, n := range pages {
+		if n > len(pm.Pages) {
+			return fail(1, "%s: page %d: the document has %d pages", in, n, len(pm.Pages))
+		}
+	}
 	src := in
 	if isHWP {
 		tmp, err := os.MkdirTemp("", "why-hwp-extract-")
@@ -132,6 +159,9 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 		*out, res.Pages, len(pm.Pages), res.Sections, res.Paras, res.Tables, res.Rows, res.CellParas)
 	if res.Unpaired > 0 {
 		fmt.Fprintf(stdout, ", %d field or tracked-change ends removed with their other end", res.Unpaired)
+	}
+	if res.BinFiles > 0 {
+		fmt.Fprintf(stdout, ", %d unused BinData files removed (%d bytes)", res.BinFiles, res.BinBytes)
 	}
 	fmt.Fprintln(stdout)
 	return 0

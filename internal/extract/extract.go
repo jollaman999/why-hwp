@@ -36,6 +36,11 @@ type Result struct {
 	// removed because the other end of their pair was cut: a memo whose
 	// range starts on a chosen page and ends on another loses its memo.
 	Unpaired int
+	// BinFiles is the number of BinData files (pictures, OLE objects and
+	// such) removed because only what was cut used them, and BinBytes their
+	// compressed size.
+	BinFiles int
+	BinBytes int64
 }
 
 const (
@@ -153,6 +158,9 @@ func Extract(src []byte, pm *PageMap, pages []int) (*Result, error) {
 		if parts[headerName], err = setSecCnt(header, res.Sections); err != nil {
 			return nil, fmt.Errorf("%s: %w", headerName, err)
 		}
+	}
+	if res.BinFiles, res.BinBytes, err = pruneBinData(zr, files, parts, removed); err != nil {
+		return nil, fmt.Errorf("binary data: %w", err)
 	}
 	data, err := writePackage(zr, files, parts, removed, rename)
 	if err != nil {
@@ -293,9 +301,9 @@ var settingCtrls = map[string]bool{
 	"pageNumCtrl": true, "pageHiding": true, "newNum": true,
 }
 
-// clearPara empties the paragraph that holds the section settings: its
-// runs keep the hp:secPr and the controls that set up the pages, and lose
-// text, tables, pictures and every other control.
+// clearPara empties a paragraph, such as the one that holds the section
+// settings: its runs keep the hp:secPr and the controls that set up the
+// pages, and lose text, tables, pictures and every other control.
 func clearPara(p *node) {
 	for _, k := range p.kids {
 		switch k.name {
@@ -539,8 +547,9 @@ func sumRows(h []int, known []bool, rows []int) (int, bool) {
 }
 
 // cutCell removes the paragraphs of a split cell that no chosen page
-// shows. A cell some chosen page shows whole is kept whole. It reports
-// whether the cell changed.
+// shows. A cell some chosen page shows whole is kept whole. A cell the
+// chosen pages show none of keeps its first paragraph emptied, as a cell
+// needs a paragraph. It reports whether the cell changed.
 func cutCell(c *tcell, items []*Item, res *Result) bool {
 	full, shown := false, false
 	var ranges [][2]int
@@ -552,7 +561,9 @@ func cutCell(c *tcell, items []*Item, res *Result) bool {
 		listed := false
 		for _, cc := range it.Cells {
 			if cc.Row == c.row && cc.Col == c.col {
-				ranges = append(ranges, [2]int{cc.ParaFirst, cc.ParaLast})
+				if !cc.Empty {
+					ranges = append(ranges, [2]int{cc.ParaFirst, cc.ParaLast})
+				}
 				listed = true
 			}
 		}
@@ -560,7 +571,7 @@ func cutCell(c *tcell, items []*Item, res *Result) bool {
 			full = true
 		}
 	}
-	if full || !shown || len(ranges) == 0 {
+	if full || !shown {
 		return false
 	}
 	sub := c.n.child("subList")
@@ -568,6 +579,9 @@ func cutCell(c *tcell, items []*Item, res *Result) bool {
 		return false
 	}
 	paras := sub.children("p")
+	if len(paras) == 0 {
+		return false
+	}
 	keep := make([]bool, len(paras))
 	n := 0
 	for i := range paras {
@@ -579,10 +593,13 @@ func cutCell(c *tcell, items []*Item, res *Result) bool {
 			}
 		}
 	}
-	if n == 0 && len(paras) > 0 {
-		first := min(max(ranges[0][0], 0), len(paras)-1)
-		keep[first] = true
-		n = 1
+	if n == 0 {
+		clearPara(paras[0])
+		for _, p := range paras[1:] {
+			p.remove()
+			res.CellParas++
+		}
+		return true
 	}
 	if n == len(paras) {
 		return false

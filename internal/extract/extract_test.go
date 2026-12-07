@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -144,6 +145,13 @@ func readZip(t *testing.T, data []byte) (*zip.Reader, map[string][]byte) {
 // header, styles and first paragraph, with the body above.
 func synthDoc(t *testing.T) []byte {
 	t.Helper()
+	return synthDocOf(t, section0)
+}
+
+// synthDocOf is synthDoc with body as section 0: body[0] stands for the
+// sample's first paragraph, and the rest follow it.
+func synthDocOf(t *testing.T, body []string) []byte {
+	t.Helper()
 	src, err := os.ReadFile(samplePath)
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +161,7 @@ func synthDoc(t *testing.T) []byte {
 	firstEnd := strings.Index(raw, "</hp:p>") + len("</hp:p>")
 	bodyStart := strings.Index(raw, "<hp:p ")
 	head, first := raw[:bodyStart], raw[bodyStart:firstEnd]
-	s0 := head + first + strings.Join(section0[1:], "") + "</hs:sec>"
+	s0 := head + first + strings.Join(body[1:], "") + "</hs:sec>"
 	first1 := strings.Replace(first, "샘플 사업 계획서", "둘째 구역", 1)
 	s1 := head + first1 + textPara("둘째 본문") + "</hs:sec>"
 	hpf := strings.Replace(string(parts["Contents/content.hpf"]),
@@ -459,6 +467,303 @@ func TestExtractKeepsBytes(t *testing.T) {
 	}
 }
 
+// cellXML is what the subList of the cell at col, row of table A holds.
+func cellXML(t *testing.T, sec string, col, row int) string {
+	t.Helper()
+	sec = sec[strings.Index(sec, `<hp:tbl id="101"`):]
+	sec = sec[:strings.Index(sec, "</hp:tbl>")]
+	at := strings.Index(sec, fmt.Sprintf(`</hp:subList><hp:cellAddr colAddr="%d" rowAddr="%d"/>`, col, row))
+	if at < 0 {
+		t.Fatalf("no cell %d,%d in table A", col, row)
+	}
+	open := strings.LastIndex(sec[:at], "<hp:subList ")
+	return sec[open+strings.Index(sec[open:], ">")+1 : at]
+}
+
+// A split cell that the chosen pages show none of keeps one emptied
+// paragraph; one that another chosen page shows keeps what that page shows.
+func TestExtractEmptyCell(t *testing.T) {
+	src := synthDoc(t)
+	emptied := `<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"></hp:run></hp:p>`
+	tests := []struct {
+		name, pages string
+		cells       []Cell // r4 cells of page 3
+		col         int    // cell of row 4 to look at
+		want        string // its paragraphs
+		cellParas   int
+	}{
+		{"one paragraph", "3", []Cell{{Row: 4, Col: 0, Empty: true}, {Row: 4, Col: 1, ParaFirst: 2, ParaLast: 2}},
+			0, emptied, 2},
+		{"three paragraphs", "3", []Cell{{Row: 4, Col: 1, Empty: true}},
+			1, emptied, 2},
+		{"shown whole on page 2", "2,3", []Cell{{Row: 4, Col: 0, Empty: true}, {Row: 4, Col: 1, ParaFirst: 2, ParaLast: 2}},
+			0, textPara("가 4"), 0},
+		{"partly shown on page 2", "2,3", []Cell{{Row: 4, Col: 1, Empty: true}},
+			1, strings.Replace(textPara("다 0")+textPara("다 1"), lineseg, "", -1), 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pm := synthPageMap()
+			pm.Pages[2].Items[0].Cells = tt.cells
+			res, err := Extract(src, pm, pageList(tt.pages))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, out := readZip(t, res.Data)
+			sec := string(out["Contents/section0.xml"])
+			row := 1
+			if tt.pages != "3" {
+				row = 3
+			}
+			if got := cellXML(t, sec, tt.col, row); got != tt.want {
+				t.Errorf("cell r4/c%d:\n%s\nwant\n%s", tt.col, got, tt.want)
+			}
+			if res.CellParas != tt.cellParas {
+				t.Errorf("%d cell paragraphs removed, want %d", res.CellParas, tt.cellParas)
+			}
+			if got, want := tablesOf(parse(t, res.Data)), "s0/p1/t0 "; !strings.HasPrefix(got, want) {
+				t.Errorf("tables = %q", got)
+			}
+		})
+	}
+}
+
+// A tracked insertion or deletion whose other end is on a page that is not
+// chosen loses the end that is kept; a pair kept whole stays.
+func TestExtractTrackedPairs(t *testing.T) {
+	src := synthDocOf(t, []string{"",
+		para(`<hp:t>가<hp:insertBegin Id="1" TcId="1"/>넣은</hp:t>`),
+		para(`<hp:t>글<hp:insertEnd Id="1" TcId="1" paraend="0"/> 다</hp:t>`),
+		para(`<hp:t><hp:deleteBegin Id="2" TcId="2"/>지운</hp:t>`),
+		para(`<hp:t>글<hp:deleteEnd Id="2" TcId="2" paraend="0"/> 끝</hp:t>`),
+		para(`<hp:t>짝 <hp:insertBegin Id="3" TcId="1"/>안<hp:insertEnd Id="3" TcId="1" paraend="0"/></hp:t>`),
+	})
+	pm := &PageMap{Pages: []Page{
+		{Page: 1, Section: 0, Items: []Item{{Kind: KindPara, Para: 0}, {Kind: KindPara, Para: 1}}},
+		{Page: 2, Section: 0, Items: []Item{{Kind: KindPara, Para: 2}, {Kind: KindPara, Para: 3}}},
+		{Page: 3, Section: 0, Items: []Item{{Kind: KindPara, Para: 4}, {Kind: KindPara, Para: 5}}},
+	}}
+	all, err := Extract(src, pm, []int{1, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Unpaired != 0 {
+		t.Errorf("every page: %d unpaired", all.Unpaired)
+	}
+
+	res, err := Extract(src, pm, []int{1, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Unpaired != 2 || res.Paras != 4 {
+		t.Errorf("result %+v, want 4 paragraphs and 2 unpaired", *res)
+	}
+	_, out := readZip(t, res.Data)
+	sec := string(out["Contents/section0.xml"])
+	for _, want := range []string{
+		`<hp:run charPrIDRef="0"><hp:t>가넣은</hp:t></hp:run></hp:p>`,
+		`<hp:run charPrIDRef="0"><hp:t>글 끝</hp:t></hp:run></hp:p>`,
+		`<hp:t>짝 <hp:insertBegin Id="3" TcId="1"/>안<hp:insertEnd Id="3" TcId="1" paraend="0"/></hp:t>`,
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("section lacks %s", want)
+		}
+	}
+	for _, gone := range []string{` Id="1"`, ` Id="2"`} {
+		if strings.Contains(sec, gone) {
+			t.Errorf("section keeps a mark with %s", gone)
+		}
+	}
+	doc := parse(t, res.Data)
+	if got, want := textOf(doc), lines("s0/p0\t샘플 사업 계획서", "s0/p1\t가넣은", "s0/p2\t글 끝", "s0/p3\t짝 안"); got != want {
+		t.Errorf("text:\n%s\nwant:\n%s", got, want)
+	}
+	var changed []string
+	for _, b := range doc.Blocks {
+		if b.Spans != nil {
+			changed = append(changed, b.Loc)
+		}
+	}
+	if got := strings.Join(changed, " "); got != "s0/p3" {
+		t.Errorf("blocks with tracked changes: %q, want s0/p3", got)
+	}
+}
+
+// binDoc is the synthetic document with section 0 holding p1 "가", p2 a
+// picture of image1, p3 "나" and p4 a picture of image2, and the package
+// holding BinData files image1 and image2 and image3, which nothing uses.
+// META-INF/manifest.xml lists image1 and image2.
+func binDoc(t *testing.T) []byte {
+	t.Helper()
+	src, err := os.ReadFile(samplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sample := readZip(t, src)
+	sec := string(sample["Contents/section0.xml"])
+	at := strings.Index(sec, `binaryItemIDRef="image1"`)
+	pic := sec[strings.LastIndex(sec[:at], "<hp:p ") : at+strings.Index(sec[at:], "</hp:p>")+len("</hp:p>")]
+	data := synthDocOf(t, []string{"", textPara("가"), pic, textPara("나"),
+		strings.Replace(pic, `binaryItemIDRef="image1"`, `binaryItemIDRef="image2"`, 1)})
+
+	zr, parts := readZip(t, data)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	put := func(name string, data []byte, method uint16) {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range zr.File {
+		b := parts[f.Name]
+		switch f.Name {
+		case "Contents/content.hpf":
+			b = []byte(strings.Replace(string(b), `<opf:item id="section0"`,
+				`<opf:item id="image2" href="BinData/image2.png" media-type="image/png" isEmbeded="1"/>`+
+					`<opf:item id="image3" href="BinData/image3.png" media-type="image/png" isEmbeded="1"/><opf:item id="section0"`, 1))
+		case "META-INF/manifest.xml":
+			b = []byte(strings.Replace(string(b), `/>`, `><odf:file-entry odf:full-path="BinData/image1.png" odf:media-type="image/png"/>`+
+				`<odf:file-entry odf:full-path="BinData/image2.png" odf:media-type="image/png"/></odf:manifest>`, 1))
+		}
+		put(f.Name, b, f.Method)
+		if f.Name == "BinData/image1.png" {
+			put("BinData/image2.png", b, zip.Deflate)
+			put("BinData/image3.png", b, zip.Store)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// binNames lists the BinData files of a package, the BinData items of its
+// content.hpf and the BinData entries of its META-INF/manifest.xml.
+func binNames(t *testing.T, data []byte) (files, items, entries string) {
+	t.Helper()
+	zr, parts := readZip(t, data)
+	var fs []string
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "BinData/") {
+			fs = append(fs, f.Name)
+		}
+	}
+	var is, es []string
+	for _, m := range regexp.MustCompile(`<opf:item id="[^"]*" href="(BinData/[^"]*)"`).FindAllStringSubmatch(string(parts["Contents/content.hpf"]), -1) {
+		is = append(is, m[1])
+	}
+	for _, m := range regexp.MustCompile(`full-path="(BinData/[^"]*)"`).FindAllStringSubmatch(string(parts["META-INF/manifest.xml"]), -1) {
+		es = append(es, m[1])
+	}
+	sort.Strings(fs)
+	sort.Strings(is)
+	return strings.Join(fs, " "), strings.Join(is, " "), strings.Join(es, " ")
+}
+
+// sharedHref points the content.hpf item image2 of binDoc at image1's file,
+// leaving BinData/image2.png an entry no item lists.
+func sharedHref(t *testing.T, src []byte) []byte {
+	t.Helper()
+	zr, parts := readZip(t, src)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range zr.File {
+		b := parts[f.Name]
+		if f.Name == "Contents/content.hpf" {
+			b = []byte(strings.Replace(string(b), `id="image2" href="BinData/image2.png"`, `id="image2" href="BinData/image1.png"`, 1))
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: f.Method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// BinData items that only cut paragraphs used go from content.hpf, and the
+// files no remaining item points at go with their manifest entries; items
+// still used, and items nothing used to begin with, stay.
+func TestExtractBinData(t *testing.T) {
+	pm := &PageMap{Pages: []Page{
+		{Page: 1, Section: 0, Items: []Item{{Kind: KindPara, Para: 0}, {Kind: KindPara, Para: 1}, {Kind: KindOther, Para: 2}}},
+		{Page: 2, Section: 0, Items: []Item{{Kind: KindPara, Para: 3}, {Kind: KindOther, Para: 4}}},
+		{Page: 3, Section: 1, Items: []Item{{Kind: KindPara, Para: 0}, {Kind: KindPara, Para: 1}}},
+	}}
+	const (
+		i1 = "BinData/image1.png"
+		i2 = "BinData/image2.png"
+		i3 = "BinData/image3.png"
+	)
+	plain := binDoc(t)
+	shared := sharedHref(t, plain)
+	tests := []struct {
+		name    string
+		src     []byte
+		pages   string
+		files   string // BinData files left in the package
+		items   string // hrefs of the BinData items left in content.hpf
+		entries string // BinData entries left in META-INF/manifest.xml
+		removed []string
+	}{
+		{"every page", plain, "1,2,3", i1 + " " + i2 + " " + i3, i1 + " " + i2 + " " + i3, i1 + " " + i2, nil},
+		{"page 2", plain, "2", i2 + " " + i3, i2 + " " + i3, i2, []string{i1}},
+		{"page 1", plain, "1", i1 + " " + i3, i1 + " " + i3, i1, []string{i2}},
+		{"page 3", plain, "3", i3, i3, "", []string{i1, i2}},
+		// image2's item goes, but image1's item still points at the file.
+		{"shared file, page 1", shared, "1", i1 + " " + i2 + " " + i3, i1 + " " + i3, i1 + " " + i2, nil},
+		{"shared file, page 2", shared, "2", i1 + " " + i2 + " " + i3, i1 + " " + i3, i1 + " " + i2, nil},
+		// Both items go; their one file is counted once.
+		{"shared file, page 3", shared, "3", i2 + " " + i3, i3, i2, []string{i1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			zr, in := readZip(t, tt.src)
+			size := map[string]int64{}
+			for _, f := range zr.File {
+				size[f.Name] = int64(f.CompressedSize64)
+			}
+			if size[i1] == size[i2] {
+				t.Fatal("image1 and image2 have the same compressed size; the sizes would not tell them apart")
+			}
+			res, err := Extract(tt.src, pm, pageList(tt.pages))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files, items, entries := binNames(t, res.Data)
+			if files != tt.files || items != tt.items || entries != tt.entries {
+				t.Errorf("files %q, content.hpf %q, manifest.xml %q; want %q, %q, %q", files, items, entries, tt.files, tt.items, tt.entries)
+			}
+			var want int64
+			for _, name := range tt.removed {
+				want += size[name]
+			}
+			if res.BinFiles != len(tt.removed) || res.BinBytes != want {
+				t.Errorf("%d files, %d bytes removed; want %d, %d", res.BinFiles, res.BinBytes, len(tt.removed), want)
+			}
+			_, out := readZip(t, res.Data)
+			for _, name := range []string{i1, i2, i3} {
+				if b, ok := out[name]; ok && !bytes.Equal(b, in[name]) {
+					t.Errorf("%s changed", name)
+				}
+			}
+			if tt.items == i1+" "+i2+" "+i3 && (!bytes.Equal(out["Contents/content.hpf"], in["Contents/content.hpf"]) || !bytes.Equal(out["META-INF/manifest.xml"], in["META-INF/manifest.xml"])) {
+				t.Error("nothing removed, but the manifests changed")
+			}
+			parse(t, res.Data)
+		})
+	}
+}
+
 func TestExtractErrors(t *testing.T) {
 	src := synthDoc(t)
 	pm := synthPageMap()
@@ -497,6 +802,15 @@ func TestParsePageMap(t *testing.T) {
 	if !pm.Pages[0].Items[1].Partial || it.Kind != KindTable || it.Control != 2 || it.RowEnd != 12 || it.HeaderRows != 1 ||
 		len(it.Cells) != 1 || it.Cells[0] != (Cell{Row: 11, Col: 3, ParaFirst: 0, ParaLast: 5}) {
 		t.Errorf("parsed %+v", pm)
+	}
+	pm, err = ParsePageMap(strings.NewReader(`{"pages": [{"page": 1, "section": 0, "items": [
+    {"kind": "table", "para": 0, "row_start": 3, "row_end": 4, "header_rows": 1,
+     "cells": [{"row": 3, "col": 0, "para_first": 0, "para_last": 0, "empty": true}, {"row": 3, "col": 1, "para_first": 2, "para_last": 4}]}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pm.Pages[0].Items[0].Cells, []Cell{{Row: 3, Col: 0, Empty: true}, {Row: 3, Col: 1, ParaFirst: 2, ParaLast: 4}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("cells %+v, want %+v", got, want)
 	}
 	if _, err := ParsePageMap(strings.NewReader(`{"pages": [{"page": 2}]}`)); err == nil {
 		t.Error("page numbers not from 1: no error")
