@@ -29,23 +29,33 @@ type Spec struct {
 //	image          after|loc, src, width_mm, like
 //	                                    add a PNG as an inline picture, in a new
 //	                                    paragraph after 'after' or at the end of 'loc'
+//	insert_row     loc, count|rows      add table rows after the row at loc
+//	                                    (.../t0/r1): count empty rows, or one
+//	                                    row per entry of rows, each a list of
+//	                                    the texts of its new cells
 //
 // set_text, insert_after and insert_before also take char_shape, a loc
 // whose character shape the new text gets instead of the usual one.
 type Op struct {
-	Op        string    `json:"op"`
-	Loc       string    `json:"loc,omitempty"`
-	After     string    `json:"after,omitempty"`
-	Text      *string   `json:"text,omitempty"`
-	Find      string    `json:"find,omitempty"`
-	With      *string   `json:"with,omitempty"`
-	All       bool      `json:"all,omitempty"`
-	Paras     []NewPara `json:"paras,omitempty"`
-	Like      string    `json:"like,omitempty"`
-	CharShape string    `json:"char_shape,omitempty"`
-	Src       string    `json:"src,omitempty"`
-	WidthMM   float64   `json:"width_mm,omitempty"`
+	Op        string     `json:"op"`
+	Loc       string     `json:"loc,omitempty"`
+	After     string     `json:"after,omitempty"`
+	Text      *string    `json:"text,omitempty"`
+	Find      string     `json:"find,omitempty"`
+	With      *string    `json:"with,omitempty"`
+	All       bool       `json:"all,omitempty"`
+	Paras     []NewPara  `json:"paras,omitempty"`
+	Like      string     `json:"like,omitempty"`
+	CharShape string     `json:"char_shape,omitempty"`
+	Src       string     `json:"src,omitempty"`
+	WidthMM   float64    `json:"width_mm,omitempty"`
+	Count     int        `json:"count,omitempty"`
+	Rows      [][]string `json:"rows,omitempty"`
 }
+
+// maxRows caps the rows one insert_row adds, so a typo in count does not
+// build a huge document.
+const maxRows = 1000
 
 // NewPara is one paragraph added by insert_after or insert_before. Like
 // names an existing paragraph whose paragraph, style and character shapes
@@ -122,10 +132,31 @@ func (o *Op) check() error {
 		case !(o.WidthMM > 0):
 			err = fmt.Errorf("width_mm must be positive")
 		}
+	case "insert_row":
+		switch {
+		case o.Loc == "":
+			err = fmt.Errorf("loc is required")
+		case o.Count != 0 && len(o.Rows) > 0:
+			err = fmt.Errorf("give count or rows, not both")
+		case o.Count == 0 && len(o.Rows) == 0:
+			err = fmt.Errorf("count or rows is required")
+		case o.Count < 0 || o.Count > maxRows || len(o.Rows) > maxRows:
+			err = fmt.Errorf("an insert_row adds 1 to %d rows", maxRows)
+		}
+		for _, r := range o.Rows {
+			for _, s := range r {
+				if err == nil {
+					err = checkText(s)
+				}
+			}
+		}
 	case "":
 		err = fmt.Errorf("op is required")
 	default:
-		err = fmt.Errorf("unknown op (want set_text, replace, insert_after, insert_before, delete, delete_memo or image)")
+		err = fmt.Errorf("unknown op (want set_text, replace, insert_after, insert_before, delete, delete_memo, image or insert_row)")
+	}
+	if err == nil && o.Op != "insert_row" && (o.Count != 0 || o.Rows != nil) {
+		err = fmt.Errorf("count and rows are only for insert_row")
 	}
 	if err == nil && o.CharShape != "" {
 		switch o.Op {

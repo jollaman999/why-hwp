@@ -44,7 +44,10 @@ type Result struct {
 	// Memos is the number of memos deleted. Their deletion is never
 	// tracked: Hancom Office removes a memo outright even when it records
 	// changes.
-	Memos    int
+	Memos int
+	// Rows is the number of table rows added. Adding a row is never
+	// tracked either: Hancom Office records no change for it.
+	Rows     int
 	AuthorID string // tracked-change author id used, "" when not tracking
 }
 
@@ -103,7 +106,7 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 	if _, err := hwpx.Parse(zr2); err != nil {
 		return nil, fmt.Errorf("output check: %w", err)
 	}
-	res := &Result{Data: data, Ops: len(spec.Ops), Inserted: ed.nIns, Deleted: ed.nDel, Images: len(ed.images), Memos: ed.nMemo}
+	res := &Result{Data: data, Ops: len(spec.Ops), Inserted: ed.nIns, Deleted: ed.nDel, Images: len(ed.images), Memos: ed.nMemo, Rows: ed.nRows}
 	if opt.Track {
 		res.AuthorID = ed.authorID
 	}
@@ -134,7 +137,9 @@ type editor struct {
 	nextObj   int64
 	nextZ     int
 
-	nIns, nDel, nMemo int
+	rows map[*table][]rowInsert // rows added by insert_row
+
+	nIns, nDel, nMemo, nRows int
 }
 
 func (ed *editor) read(name string) ([]byte, error) {
@@ -792,6 +797,9 @@ func (ed *editor) run(o *Op) error {
 		e.runTail[r] = append(e.runTail[r], ed.picContent(pfx, pic, false))
 		e.dirty = true
 		return nil
+
+	case "insert_row":
+		return ed.insertRow(o)
 	}
 	return fmt.Errorf("unknown op")
 }
@@ -1068,6 +1076,13 @@ func (ed *editor) render(s *section) ([]byte, error) {
 			}
 			if tail != "" {
 				add(r.closeStart, r.closeStart, orderInside, tail)
+			}
+		}
+	}
+	for _, tb := range s.tblSeq {
+		if len(ed.rows[tb]) > 0 {
+			for _, pt := range ed.tablePatches(tb) {
+				add(pt.pos, pt.end, pt.order, pt.data)
 			}
 		}
 	}

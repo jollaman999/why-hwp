@@ -44,7 +44,9 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "text prints it; the bare cell loc names its first paragraph. Text-box")
 		fmt.Fprintln(stderr, "text (a loc ending in #box) cannot be edited.")
 		fmt.Fprintln(stderr, "Ops: set_text, replace, insert_after, insert_before, delete, delete_memo,")
-		fmt.Fprintln(stderr, "image. A memo is deleted without a tracked change, as Hancom Office does.")
+		fmt.Fprintln(stderr, "image, insert_row. A memo is deleted and a table row added without a")
+		fmt.Fprintln(stderr, "tracked change, as Hancom Office does; insert_row fills the new cells")
+		fmt.Fprintln(stderr, "from its rows, since later ops cannot address rows the input lacks.")
 		fmt.Fprintln(stderr, "Image paths in the spec are relative to the spec file.")
 		fmt.Fprintln(stderr, "An .hwp input is converted to HWPX with the built-in engine first; the")
 		fmt.Fprintln(stderr, "conversion can lose parts of the document, so check the output with")
@@ -180,15 +182,21 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if !*noTrack {
 		mode = fmt.Sprintf("tracked as %q (author id %s)", *author, res.AuthorID)
 	}
-	memos := ""
+	untracked := ""
 	switch {
 	case res.Memos == 1:
-		memos = ", 1 memo deleted without tracking"
+		untracked = ", 1 memo deleted without tracking"
 	case res.Memos > 1:
-		memos = fmt.Sprintf(", %d memos deleted without tracking", res.Memos)
+		untracked = fmt.Sprintf(", %d memos deleted without tracking", res.Memos)
+	}
+	switch {
+	case res.Rows == 1:
+		untracked += ", 1 table row added without tracking"
+	case res.Rows > 1:
+		untracked += fmt.Sprintf(", %d table rows added without tracking", res.Rows)
 	}
 	fmt.Fprintf(stdout, "%s: %d ops, %d insertions, %d deletions, %d images%s, %s\n",
-		*out, res.Ops, res.Inserted, res.Deleted, res.Images, memos, mode)
+		*out, res.Ops, res.Inserted, res.Deleted, res.Images, untracked, mode)
 	return 0
 }
 

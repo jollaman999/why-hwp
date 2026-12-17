@@ -24,6 +24,35 @@ type section struct {
 	cells map[string]*container
 	ends  map[string]fieldEnd // field ends by the id of their fieldBegin
 	memos map[string]*memo    // memos by the id of their fieldBegin
+
+	tables map[string]*table // tables by loc, nested ones included
+	tblSeq []*table          // the same tables in document order
+}
+
+// table is one hp:tbl with the byte offsets insert_row patches: its start
+// tag (rowCnt), its hp:sz (height), the end of each hp:tr and the parts of
+// each hp:tc.
+type table struct {
+	loc    string
+	anchor *para // the paragraph that holds the table
+	start  int   // '<' of the hp:tbl start tag
+	tagEnd int   // just after the start tag
+	sz     [2]int
+	rowEnd []int // just after each </hp:tr>, in document order
+	cells  []*tcell
+}
+
+// tcell is one hp:tc. Offsets index into the section's raw bytes.
+type tcell struct {
+	cont          *container
+	start, tagEnd int
+	// The hp:subList start tag ends at subTagEnd; its end tag starts at
+	// subClose and ends at subEnd.
+	subTagEnd, subClose, subEnd int
+	end                         int
+	addr, span, size            [2]int // start tags of hp:cellAddr, hp:cellSpan, hp:cellSz; {-1, -1} when absent
+	row, col, rowSpan, colSpan  int
+	height                      int
 }
 
 // memo is one memo anchored in a paragraph: an hp:fieldBegin of type MEMO,
@@ -86,7 +115,7 @@ type tslot struct {
 }
 
 func indexSection(idx int, name string, raw []byte) (*section, error) {
-	s := &section{idx: idx, name: name, raw: raw, byLoc: map[string]*para{}, cells: map[string]*container{}, ends: map[string]fieldEnd{}, memos: map[string]*memo{}}
+	s := &section{idx: idx, name: name, raw: raw, byLoc: map[string]*para{}, cells: map[string]*container{}, ends: map[string]fieldEnd{}, memos: map[string]*memo{}, tables: map[string]*table{}}
 	var err error
 	if s.pfx, err = rootPrefix(raw, nsParagraph); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -117,6 +146,9 @@ func indexSection(idx int, name string, raw []byte) (*section, error) {
 	}
 	for _, p := range s.paras {
 		s.byLoc[p.loc] = p
+	}
+	for _, tb := range s.tblSeq {
+		s.tables[tb.loc] = tb
 	}
 	return s, nil
 }
@@ -273,7 +305,8 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 				continue
 			case "tbl":
 				p.hasTable = true
-				if err := ix.table(fmt.Sprintf("%s/t%d", loc, tables)); err != nil {
+				tb := &table{loc: fmt.Sprintf("%s/t%d", loc, tables), anchor: p, start: before, tagEnd: ix.off(), sz: [2]int{-1, -1}}
+				if err := ix.table(tb); err != nil {
 					return err
 				}
 				tables++
@@ -331,45 +364,9 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 	}
 }
 
-func (ix *indexer) table(loc string) error {
+func (ix *indexer) table(tb *table) error {
+	ix.sec.tblSeq = append(ix.sec.tblSeq, tb)
 	row, col := -1, 0
-	depth := 0
-	for {
-		tok, err := ix.dec.Token()
-		if err != nil {
-			return unexpected(err)
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			switch t.Name.Local {
-			case "tr":
-				row++
-				col = 0
-			case "tc":
-				if err := ix.cell(loc, row, col); err != nil {
-					return err
-				}
-				col++
-				continue
-			}
-			depth++
-		case xml.EndElement:
-			if depth == 0 {
-				return nil
-			}
-			depth--
-		}
-	}
-}
-
-// cell indexes one hp:tc. As in the reader, the grid address comes after
-// the paragraphs, so they are first named under a placeholder prefix.
-func (ix *indexer) cell(tblLoc string, row, col int) error {
-	ix.cells++
-	ph := fmt.Sprintf("\x00c%d", ix.cells)
-	first := len(ix.sec.paras)
-	cont := &container{loc: ph}
-	paras := 0
 	depth := 0
 	for {
 		before := ix.off()
@@ -380,12 +377,66 @@ func (ix *indexer) cell(tblLoc string, row, col int) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "sz":
+				if depth == 0 {
+					tb.sz = [2]int{before, ix.off()}
+				}
+			case "tr":
+				row++
+				col = 0
+			case "tc":
+				c, err := ix.cell(tb.loc, row, col, before)
+				if err != nil {
+					return err
+				}
+				tb.cells = append(tb.cells, c)
+				col++
+				continue
+			}
+			depth++
+		case xml.EndElement:
+			if depth == 0 {
+				return nil
+			}
+			depth--
+			if depth == 0 && t.Name.Local == "tr" {
+				tb.rowEnd = append(tb.rowEnd, ix.off())
+			}
+		}
+	}
+}
+
+// cell indexes one hp:tc. As in the reader, the grid address comes after
+// the paragraphs, so they are first named under a placeholder prefix.
+func (ix *indexer) cell(tblLoc string, row, col, start int) (*tcell, error) {
+	ix.cells++
+	ph := fmt.Sprintf("\x00c%d", ix.cells)
+	first := len(ix.sec.paras)
+	firstTbl := len(ix.sec.tblSeq)
+	cont := &container{loc: ph}
+	c := &tcell{cont: cont, start: start, tagEnd: ix.off(), subTagEnd: -1,
+		addr: [2]int{-1, -1}, span: [2]int{-1, -1}, size: [2]int{-1, -1}, rowSpan: 1, colSpan: 1}
+	paras := 0
+	depth := 0
+	for {
+		before := ix.off()
+		tok, err := ix.dec.Token()
+		if err != nil {
+			return nil, unexpected(err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
 			case "p":
 				if err := ix.para(fmt.Sprintf("%s/p%d", ph, paras), before, t, cont); err != nil {
-					return err
+					return nil, err
 				}
 				paras++
 				continue
+			case "subList":
+				if depth == 0 && c.subTagEnd < 0 {
+					c.subTagEnd = ix.off()
+				}
 			case "cellAddr":
 				if v, err := strconv.Atoi(attr(t, "rowAddr")); err == nil {
 					row = v
@@ -393,13 +444,36 @@ func (ix *indexer) cell(tblLoc string, row, col int) error {
 				if v, err := strconv.Atoi(attr(t, "colAddr")); err == nil {
 					col = v
 				}
+				if depth == 0 {
+					c.addr = [2]int{before, ix.off()}
+				}
+			case "cellSpan":
+				if depth == 0 {
+					c.span = [2]int{before, ix.off()}
+					if v, err := strconv.Atoi(attr(t, "rowSpan")); err == nil && v > 0 {
+						c.rowSpan = v
+					}
+					if v, err := strconv.Atoi(attr(t, "colSpan")); err == nil && v > 0 {
+						c.colSpan = v
+					}
+				}
+			case "cellSz":
+				if depth == 0 {
+					c.size = [2]int{before, ix.off()}
+					c.height, _ = strconv.Atoi(attr(t, "height"))
+				}
 			}
 			depth++
 		case xml.EndElement:
 			if depth > 0 {
 				depth--
+				if depth == 0 && t.Name.Local == "subList" && c.subEnd == 0 {
+					c.subClose, c.subEnd = before, ix.off()
+				}
 				continue
 			}
+			c.end = ix.off()
+			c.row, c.col = row, col
 			loc := fmt.Sprintf("%s/r%d/c%d", tblLoc, row, col)
 			fix := func(s *string) {
 				if strings.HasPrefix(*s, ph) {
@@ -412,6 +486,9 @@ func (ix *indexer) cell(tblLoc string, row, col int) error {
 					fix(&p.cont.loc)
 				}
 			}
+			for _, tb := range ix.sec.tblSeq[firstTbl:] {
+				fix(&tb.loc)
+			}
 			cont.loc = loc
 			ix.sec.cells[loc] = cont
 			// Nested cells were registered under placeholder names.
@@ -422,7 +499,7 @@ func (ix *indexer) cell(tblLoc string, row, col int) error {
 					ix.sec.cells[c.loc] = c
 				}
 			}
-			return nil
+			return c, nil
 		}
 	}
 }

@@ -172,6 +172,46 @@ func TestApplyDeleteMemoReport(t *testing.T) {
 	}
 }
 
+// apply says how many table rows it added and that they are not tracked,
+// info and text see the rows, and the usage lists insert_row. An .hwp
+// input gets the same rows as its HWPX copy.
+func TestApplyInsertRow(t *testing.T) {
+	engineEnv(t)
+	dir := t.TempDir()
+	spec := filepath.Join(dir, "rows.json")
+	if err := os.WriteFile(spec, []byte(`{"ops":[{"op":"insert_row","loc":"s0/p4/t0/r1","rows":[["가","나","다"]]},{"op":"insert_row","loc":"s0/p4/t0/r2","count":1}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "rows.hwpx")
+	stdout, _ := runOK(t, "apply", "-spec", spec, "-o", out, "-author", "tester", "-date", "2026-01-02T03:04:05Z", sampleHWPX)
+	if want := out + ": 2 ops, 3 insertions, 0 deletions, 0 images, 2 table rows added without tracking, tracked as \"tester\""; !strings.HasPrefix(stdout, want) {
+		t.Errorf("stdout = %q, want prefix %q", stdout, want)
+	}
+	info, _ := runOK(t, "info", out)
+	if !strings.Contains(info, "s0/p4/t0\t5x3\n") {
+		t.Errorf("info does not show a 5x3 table:\n%s", info)
+	}
+	text, _ := runOK(t, "text", out)
+	for _, want := range []string{"s0/p4/t0/r2/c1\t나\n", "s0/p4/t0/r3/c0\t시제품 개발\n", "s0/p4/t0/r4/c2\t\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+	fromHWP := filepath.Join(dir, "rows-hwp.hwpx")
+	runOK(t, "apply", "-spec", spec, "-o", fromHWP, "-author", "tester", "-date", "2026-01-02T03:04:05Z", sampleHWP)
+	if got, want := textColumn(t, fromHWP), textColumn(t, out); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("insert_row on hwp:\n got %q\nwant %q", got, want)
+	}
+
+	var usage bytes.Buffer
+	if code := run([]string{"apply", "-h"}, &bytes.Buffer{}, &usage); code != 0 {
+		t.Fatalf("apply -h: exit %d", code)
+	}
+	if !strings.Contains(usage.String(), "image, insert_row.") {
+		t.Errorf("apply -h does not list insert_row:\n%s", usage.String())
+	}
+}
+
 // apply expects the input's tracked changes plus the entries the edit adds,
 // and its message gives both parts and what the output has.
 func TestEditTrackChangeLoss(t *testing.T) {
