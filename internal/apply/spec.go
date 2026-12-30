@@ -74,6 +74,9 @@ func ParseSpec(r io.Reader) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("spec: %w", err)
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("spec: more text after the JSON object; put every op in one \"ops\" list")
+	}
 	if len(s.Ops) == 0 {
 		return nil, fmt.Errorf("spec: no ops")
 	}

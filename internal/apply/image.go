@@ -40,12 +40,16 @@ func (ed *editor) addImage(sec *section, src string, widthMM float64) (string, e
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return "", fmt.Errorf("%s: empty image", src)
 	}
+	fw := math.Round(widthMM * hwpUnitsPerMM)
+	fh := math.Round(fw * float64(cfg.Height) / float64(cfg.Width))
+	if !(fw >= 1 && fh >= 1 && fw <= math.MaxInt32 && fh <= math.MaxInt32) {
+		return "", fmt.Errorf("%s: width_mm %g gives a picture HWPX cannot hold", src, widthMM)
+	}
+	w, h := int(fw), int(fh)
 	ed.nextImage++
 	id := fmt.Sprintf("image%d", ed.nextImage)
 	ed.images = append(ed.images, newImage{id: id, path: "BinData/" + id + ".png", data: data})
 
-	w := int(math.Round(widthMM * hwpUnitsPerMM))
-	h := int(math.Round(float64(w) * float64(cfg.Height) / float64(cfg.Width)))
 	ed.nextObj++
 	ed.nextZ++
 	return picXML(sec.pfx, sec.core, ed.nextObj, ed.nextZ, id, w, h, cfg, filepath.Base(src)), nil

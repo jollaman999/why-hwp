@@ -508,6 +508,11 @@ func TestImage(t *testing.T) {
 			t.Errorf("tracked picture paragraph: %s", x)
 		}
 	}
+	for _, mm := range []float64{0.0001, 1e8, 1e300} {
+		if err := runErr(t, src, true, Op{Op: "image", After: "s0/p8", Src: "figure.png", WidthMM: mm}); !strings.Contains(err.Error(), "HWPX cannot hold") {
+			t.Errorf("width_mm %g: %v", mm, err)
+		}
+	}
 	if err := runErr(t, src, true, Op{Op: "image", After: "s0/p8", Src: "spec.json", WidthMM: 10}); !strings.Contains(err.Error(), "not a PNG") {
 		t.Errorf("non-PNG: %v", err)
 	}
@@ -665,6 +670,7 @@ func TestParseSpec(t *testing.T) {
 	}
 	for _, c := range []struct{ in, want string }{
 		{`{"ops":[]}`, "no ops"},
+		{`{"ops":[{"op":"delete","loc":"s0/p1"}]} {"ops":[{"op":"delete","loc":"s0/p2"}]}`, "more text after"},
 		{`{"ops":[{"op":"set_text","loc":"s0/p1"}]}`, "text is required"},
 		{`{"ops":[{"op":"set_txt","loc":"s0/p1"}]}`, "unknown op"},
 		{`{"ops":[{"op":"set_text","loc":"s0/p1","txt":"x"}]}`, "unknown field"},
