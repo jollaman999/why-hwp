@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 )
@@ -421,7 +422,8 @@ func (e *engine) run(ctx context.Context, args []string, mounts []mount) ([]byte
 		cfg = cfg.WithEnv(hostFontEnv, strings.Join(fontPath, ":"))
 	}
 
-	mod, err := e.rt.InstantiateModule(ctx, e.mod, cfg)
+	defer holdGC()()
+	mod, err := e.rt.InstantiateModule(experimental.WithMemoryAllocator(ctx, experimental.MemoryAllocatorFunc(newMemory)), e.mod, cfg)
 	if mod != nil {
 		mod.Close(context.Background())
 	}
