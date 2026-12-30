@@ -122,12 +122,12 @@ why-hwp verify [-orig 원본] [-allow locs.txt] [-banned words.txt] [-ignore-cas
 ### spell
 
 ```sh
-why-hwp spell [-format plain|json] [-view accepted|original|markup] [-ignore 낱말목록.txt] [-spec 고칠것.json [-force]] <파일>
+why-hwp spell [-format plain|json] [-view accepted|original|markup] [-ignore 낱말목록.txt] [-spec 고칠것.json [-force] [-timeout 10m]] <파일>
 ```
 
 자주 틀리는 맞춤법과 띄어쓰기를 찾습니다. `verify` 가 읽는 파일(`.hwpx`, `.hwp`, `.docx`, `.md`, `.txt`)을 읽고, md 의 코드·HTML 태그·링크 주소는 건너뜁니다. **정해 둔 규칙으로만 찾습니다. 사전이 없고 문장의 뜻을 읽지 않으므로 한글의 맞춤법 검사를 대신하지 않으며, 한글이 찾는 것을 많이 놓칩니다.** 다른 문장에서는 맞는 말(낫다를 낳다로, 로서를 로써로 쓴 것), 이름, 규칙에 없는 오타는 찾지 못합니다. 나온 것이 없다고 틀린 곳이 없는 것은 아닙니다. 규칙은 어문 규범(한글 맞춤법, 표준어 규정, 외래어 표기법)을 따르고, 틀린 표기(됬, 몇일, 갯수, 할께), 꼴만 보고 정해지는 되/돼와 안/않, 률/율, 띄어쓰기(할수있다, 하는것, 진행중, 볼때), 외래어(메세지, 컨텐츠), 겹친 낱말·조사·문장 부호, 부호 앞 공백, 짝 없는 괄호를 봅니다.
 
-한 줄에 위치, 단계, 틀린 말과 고칠 말, 이유를 탭으로 나누어 냅니다. `error` 는 규범에 어긋난 것이고, `check` 는 틀린 때가 많지만 이름이나 분야의 말, 일부러 쓴 것이면 맞을 수 있어 사람이 정해야 하는 것입니다. 문장 안의 수식과 그림은 글에 들어 있지 않아서 그 앞뒤가 틀린 것처럼 보일 수 있습니다. `-ignore` 는 그대로 둘 낱말 목록입니다(한 줄에 하나, `#` 주석). 그 낱말 안에 있거나 그 낱말을 품은 지적은 내지 않습니다. `-spec` 은 error 만(check 는 빼고) 고치는 `why-hwp apply` 용 스펙을 씁니다. apply 는 그것을 변경 추적으로 남깁니다: `why-hwp spell -spec fixes.json in.hwpx` 다음에 `why-hwp apply -spec fixes.json -o out.hwpx -author 이름 in.hwpx`. `-spec` 은 accepted 보기의 `.hwpx` 와 `.hwp` 에만 쓸 수 있고, `-force` 는 있는 스펙 파일을 덮어씁니다. 글상자(`#box`)의 error 도 스펙에 넣습니다. 고칠 말을 모르거나 apply 가 찾을 자리를 하나로 정할 수 없어서 뺀 것은 stderr 에 적습니다. 고칠 것이 없으면 스펙 파일을 만들지 않습니다. error 가 있으면 종료 코드 1, 없으면(check 는 있어도) 0, 사용법 오류나 파일을 못 읽거나 못 쓰면 2 입니다.
+한 줄에 위치, 단계, 틀린 말과 고칠 말, 이유를 탭으로 나누어 냅니다. `error` 는 규범에 어긋난 것이고, `check` 는 틀린 때가 많지만 이름이나 분야의 말, 일부러 쓴 것이면 맞을 수 있어 사람이 정해야 하는 것입니다. 문장 안의 수식과 그림은 글에 들어 있지 않아서 그 앞뒤가 틀린 것처럼 보일 수 있습니다. `-ignore` 는 그대로 둘 낱말 목록입니다(한 줄에 하나, `#` 주석). 그 낱말 안에 있거나 그 낱말을 품은 지적은 내지 않습니다. `-spec` 은 error 만(check 는 빼고) 고치는 `why-hwp apply` 용 스펙을 씁니다. apply 는 그것을 변경 추적으로 남깁니다: `why-hwp spell -spec fixes.json in.hwpx` 다음에 `why-hwp apply -spec fixes.json -o out.hwpx -author 이름 in.hwpx`. `-spec` 은 accepted 보기의 `.hwpx` 와 `.hwp` 에만 쓸 수 있고, `-force` 는 있는 스펙 파일을 덮어씁니다. 글상자(`#box`)의 error 도 스펙에 넣습니다. 파일을 쓰기 전에 고칠 것마다 `apply` 의 검사를 거치므로 스펙을 그대로 apply 에 넣을 수 있습니다. `.hwp` 는 그러려면 내장 엔진으로 변환해야 하고, `-timeout` 이 그 시간을 제한합니다. 스펙에서 뺀 error 는 이유별 개수와 목록을 stderr 에 적습니다. 이유는 apply 가 거절함, 고칠 말을 모름, 한 문단에서 자리를 하나로 정할 수 없음입니다. 고칠 것이 없으면 스펙 파일을 만들지 않습니다. error 가 있으면 종료 코드 1, 없으면(check 는 있어도) 0, 사용법 오류나 파일을 못 읽거나 못 쓰면 2 입니다.
 
 ### convert
 

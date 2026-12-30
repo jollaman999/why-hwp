@@ -59,26 +59,54 @@ type Result struct {
 	AuthorID                 string // tracked-change author id used, "" when not tracking
 }
 
-// Apply runs spec against the HWPX package src and returns the new package.
-func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
-	if opt.Track && strings.TrimSpace(opt.Author) == "" {
-		return nil, fmt.Errorf("an author is required to record tracked changes")
-	}
+// open reads the HWPX package src for editing.
+func open(src []byte, opt Options) (*editor, *zip.Reader, error) {
 	zr, err := zip.NewReader(bytes.NewReader(src), int64(len(src)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := limits.CheckZip(zr); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ed := &editor{opt: opt, files: map[string]*zip.File{}, parts: map[string][]byte{}}
 	for _, f := range zr.File {
 		ed.files[f.Name] = f
 	}
 	if ed.files["mimetype"] == nil {
-		return nil, fmt.Errorf("not an HWPX package: no mimetype entry")
+		return nil, nil, fmt.Errorf("not an HWPX package: no mimetype entry")
 	}
-	if err := ed.load(); err != nil {
+	return ed, zr, ed.load()
+}
+
+// CheckReplace runs the replace ops of spec against the HWPX package src and
+// returns, for each, the error Apply would stop at, or nil. An op that fails
+// changes nothing, so the ones after it are checked as if it were left out:
+// Apply takes the spec once the failing ones are.
+func CheckReplace(src []byte, spec *Spec) ([]error, error) {
+	ed, _, err := open(src, Options{})
+	if err != nil {
+		return nil, err
+	}
+	errs := make([]error, len(spec.Ops))
+	for i := range spec.Ops {
+		o := &spec.Ops[i]
+		if o.Op != "replace" {
+			return nil, fmt.Errorf("%s: only replace ops can be checked", o.label(i))
+		}
+		if errs[i] = o.check(); errs[i] == nil {
+			errs[i] = ed.run(o)
+		}
+	}
+	return errs, nil
+}
+
+// Apply runs spec against the HWPX package src and returns the new package.
+func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
+	if opt.Track && strings.TrimSpace(opt.Author) == "" {
+		return nil, fmt.Errorf("an author is required to record tracked changes")
+	}
+	ed, zr, err := open(src, opt)
+	if err != nil {
 		return nil, err
 	}
 	for i := range spec.Ops {
