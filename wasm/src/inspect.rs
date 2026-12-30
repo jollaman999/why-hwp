@@ -5,7 +5,7 @@
 
 use rhwp::document_core::queries::hidden_text::{HiddenTextFinding, HiddenTextOptions};
 use rhwp::document_core::queries::injection_scan::{InjectionScanOptions, InjectionSignal};
-use rhwp::document_core::queries::pii_scan::{detect_values, mask_value, PiiFinding, PiiKind};
+use rhwp::document_core::queries::pii_scan::{detect_values, mask_value, PiiKind};
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::document::Document;
@@ -33,12 +33,10 @@ pub fn run(args: &Args) -> Result<()> {
         ..Default::default()
     });
     let notes = notes(doc.document());
-    let mut personal: Vec<Value> = doc
-        .scan_pii(&PiiKind::all(), MASK)
-        .iter()
-        .map(personal_json)
-        .collect();
-    personal.extend(notes.iter().flat_map(personal_in_note));
+    let mut personal = personal_in_body(doc.document());
+    personal.extend(
+        notes.iter().flat_map(|n| personal_in(&n["text"], &n["section"], &n["para"], &n["kind"])),
+    );
     println!(
         "{}",
         json!({
@@ -51,28 +49,40 @@ pub fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Personal data in the body, table cells and text boxes. The value is masked:
-/// the report must not spread what it warns of.
-fn personal_json(f: &PiiFinding) -> Value {
-    json!({
-        "kind": f.kind,
-        "section": f.section,
-        "para": f.paragraph,
-        "scope": "body",
-        "text": f.masked,
-    })
+/// Personal data in the body, table cells and text boxes, however deep they
+/// are nested. rhwp's scan_pii looks one level into tables and boxes only.
+fn personal_in_body(doc: &Document) -> Vec<Value> {
+    fn walk(p: &Paragraph, depth: usize, found: &mut dyn FnMut(&str)) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        found(&p.text);
+        for control in &p.controls {
+            each_inner(control, &mut |inner| inner.iter().for_each(|p| walk(p, depth + 1, found)));
+        }
+    }
+    let mut out = Vec::new();
+    for (section, sec) in doc.sections.iter().enumerate() {
+        for (para, p) in sec.paragraphs.iter().enumerate() {
+            walk(p, 0, &mut |text| {
+                out.extend(personal_in(&json!(text), &json!(section), &json!(para), &json!("body")));
+            });
+        }
+    }
+    out
 }
 
-/// Personal data in a note, which the scan of the body does not cover.
-fn personal_in_note(note: &Value) -> Vec<Value> {
-    detect_values(note["text"].as_str().unwrap_or_default(), &PiiKind::all())
+/// Personal data in a text. The value is masked: the report must not spread
+/// what it warns of.
+fn personal_in(text: &Value, section: &Value, para: &Value, scope: &Value) -> Vec<Value> {
+    detect_values(text.as_str().unwrap_or_default(), &PiiKind::all())
         .into_iter()
         .map(|(kind, raw)| {
             json!({
                 "kind": kind.as_str(),
-                "section": note["section"],
-                "para": note["para"],
-                "scope": note["kind"],
+                "section": section,
+                "para": para,
+                "scope": scope,
                 "text": mask_value(&raw, MASK),
             })
         })
@@ -227,13 +237,31 @@ mod tests {
 
     #[test]
     fn masks_personal_data_in_notes() {
-        let note = json!({ "kind": "footer", "section": 1, "para": 4, "text": "call 010-1234-5678" });
-        let found = personal_in_note(&note);
+        let found = personal_in(&json!("call 010-1234-5678"), &json!(1), &json!(4), &json!("footer"));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["kind"], "phone");
         assert_eq!(found[0]["scope"], "footer");
         assert_eq!(found[0]["para"], 4);
         assert!(!found[0]["text"].as_str().unwrap().contains("1234"), "{}", found[0]);
+    }
+
+    #[test]
+    fn finds_personal_data_in_nested_tables_once_each() {
+        let inner = table(vec![para("010-1234-5678", vec![])]);
+        let doc = Document {
+            sections: vec![Section {
+                paragraphs: vec![
+                    para("a@example.com", vec![]),
+                    para("", vec![table(vec![para("010-1234-5678", vec![inner])])]),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let found = personal_in_body(&doc);
+        let at: Vec<_> = found.iter().map(|f| (f["para"].clone(), f["kind"].clone())).collect();
+        assert_eq!(json!(at), json!([[0, "email"], [1, "phone"], [1, "phone"]]));
+        assert!(!json!(found).to_string().contains("1234"));
     }
 
     #[test]

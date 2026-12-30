@@ -42,7 +42,7 @@ Exit codes: 0 success, 1 failure (one line on stderr), 2 usage.
 | `convert --to hwp\|hwpx\|pdf\|txt --in <file> --out <file>` | Converts. PDF fonts come from `/fonts` and the `RHWP_FONT_PATH` folders |
 | `font-plan --in <file>` | Prints the fonts the document needs that neither `/fonts` nor the `RHWP_FONT_PATH` folders have, plus the PDF fallback font below when it is needed: `[{"url":..., "sha256":... or null}]` |
 | `font-install --url <url> --file <file>` | Checks a downloaded font against rhwp's font ledger (or the Tinos files below) and stores it in `/fonts` |
-| `inspect --in <file>` | Prints `{"notes":[...],"personal":[...],"hidden":[...],"instructions":[...]}`: the headers, footers, notes, captions and hidden comments, and what rhwp's `scan_pii` (values masked), `detect_hidden_text` and `scan_injection` find. Every item has `section` and `para`, the top-level paragraph that holds it. Needs `/in` only |
+| `inspect --in <file>` | Prints `{"notes":[...],"personal":[...],"hidden":[...],"instructions":[...]}`: the headers, footers, notes, captions and hidden comments, the personal data rhwp's `detect_values` finds in every text (values masked), and what its `detect_hidden_text` and `scan_injection` find. Every item has `section` and `para`, the top-level paragraph that holds it. Needs `/in` only |
 | `pagemap --in <file>` | Prints what each page holds, laid out as for `render`: `{"pages":[{"page":1,"section":0,"items":[...]}]}`. An item is a body paragraph (`{"kind":"para","para":n}`, with `"partial":true` when only some of its lines are on the page), a table (`"kind":"table"` with `para`, `control`, rows `row_start` to `row_end` (excluded), the `header_rows` repeated above them and the `cells` cut on the page with the cell paragraphs `para_first` to `para_last` shown there, or `"empty":true` with both 0 when none of the cell's lines is on the page) or another object (`{"kind":"other","para":n}`). Needs the same mounts as `convert` to PDF |
 | `svg2png --in <svg> --out <png> --width <px> --height <px> [--font <file> ...]` | Draws the SVG on white at that size, with only the given fonts |
 | `version` | `why-hwp-engine <version> rhwp <commit> resvg <version>` |
@@ -581,6 +581,15 @@ request found in files Hancom Office 2024 saved: `%unk` in the control header,
 and `%%*a`, `%sig` or `%%*L` in the text, chosen by the field command. It also
 keeps `zorder`. `TestProofMarksSurviveConversion` in `cmd/why-hwp` takes every kind of mark
 `apply` writes to HWP, back to HWPX and to HWP again.
+
+## Text reading patches
+
+`patches/rhwp-zzz-hiddentext.patch` makes `detect_hidden_text` look at headers,
+footers, footnotes, endnotes, captions and the text boxes of grouped shapes.
+v0.9.3 follows tables and single text boxes only. Such text is compared with
+the color of the page where nothing else can be behind it: no picture on any
+page of the document and none in the headers and notes of the section.
+Elsewhere only its size is checked.
 
 ## Long document patch
 

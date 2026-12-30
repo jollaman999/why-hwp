@@ -1,0 +1,167 @@
+--- a/src/document_core/queries/hidden_text.rs
++++ b/src/document_core/queries/hidden_text.rs
+@@ -369,0 +370,110 @@
++/// `scan_paragraph` 가 따라가지 않는 자리의 문단 묶음.
++struct Aside<'a> {
++    paragraphs: &'a [Paragraph],
++    place: AsidePlace,
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum AsidePlace {
++    /// 머리말·꼬리말·각주·미주: 쪽 바탕 위에 놓인다.
++    Page,
++    /// 표·그림의 캡션. `true` 면 본문 문단에 바로 달려 쪽 바탕 위에 놓인다.
++    Caption(bool),
++    /// 묶음 개체 안의 글상자.
++    TextBox(Background),
++}
++
++/// 문단 아래의 머리말·꼬리말·각주·미주·캡션과 묶음 개체 안 글상자를 모은다.
++fn collect_asides<'a>(para: &'a Paragraph, depth: usize, out: &mut Vec<Aside<'a>>) {
++    if depth >= MAX_NEST_DEPTH {
++        return;
++    }
++    fn add<'a>(
++        paragraphs: &'a [Paragraph],
++        place: AsidePlace,
++        depth: usize,
++        out: &mut Vec<Aside<'a>>,
++    ) {
++        out.push(Aside { paragraphs, place });
++        inside(paragraphs, depth, out);
++    }
++    fn inside<'a>(paragraphs: &'a [Paragraph], depth: usize, out: &mut Vec<Aside<'a>>) {
++        for p in paragraphs {
++            collect_asides(p, depth + 1, out);
++        }
++    }
++    fn shape<'a>(s: &'a ShapeObject, depth: usize, nested: usize, out: &mut Vec<Aside<'a>>) {
++        if let ShapeObject::Group(group) = s {
++            if nested < MAX_NEST_DEPTH {
++                for child in &group.children {
++                    shape(child, depth, nested + 1, out);
++                }
++            }
++            return;
++        }
++        let Some(drawing) = s.drawing() else {
++            return;
++        };
++        let Some(tb) = drawing.text_box.as_ref() else {
++            return;
++        };
++        if nested == 0 && drawing_of(s).is_some() {
++            // `scan_paragraph` 가 이 글상자의 글을 본다.
++            inside(&tb.paragraphs, depth, out);
++        } else {
++            let place = AsidePlace::TextBox(shape_background(drawing));
++            add(&tb.paragraphs, place, depth, out);
++        }
++    }
++    let on_page = AsidePlace::Caption(depth == 0);
++    for ctrl in &para.controls {
++        let caption = match ctrl {
++            Control::Table(table) => {
++                for cell in &table.cells {
++                    inside(&cell.paragraphs, depth, out);
++                }
++                table.caption.as_ref()
++            }
++            Control::Shape(s) => {
++                shape(s, depth, 0, out);
++                crate::document_core::helpers::get_caption_from_shape(s)
++            }
++            Control::Picture(pic) => pic.caption.as_ref(),
++            Control::Equation(eq) => eq.caption.as_ref(),
++            Control::Header(h) => {
++                add(&h.paragraphs, AsidePlace::Page, depth, out);
++                None
++            }
++            Control::Footer(f) => {
++                add(&f.paragraphs, AsidePlace::Page, depth, out);
++                None
++            }
++            Control::Footnote(n) => {
++                add(&n.paragraphs, AsidePlace::Page, depth, out);
++                None
++            }
++            Control::Endnote(n) => {
++                add(&n.paragraphs, AsidePlace::Page, depth, out);
++                None
++            }
++            _ => None,
++        };
++        if let Some(caption) = caption {
++            add(&caption.paragraphs, on_page, depth, out);
++        }
++    }
++}
++
++/// 문단이 (표 안까지) 그림이나 도형을 품고 있는가.
++fn holds_graphic(para: &Paragraph, depth: usize) -> bool {
++    depth >= MAX_NEST_DEPTH
++        || para.controls.iter().any(|ctrl| match ctrl {
++            Control::Picture(_) | Control::Shape(_) => true,
++            Control::Table(table) => table
++                .cells
++                .iter()
++                .any(|c| c.paragraphs.iter().any(|p| holds_graphic(p, depth + 1))),
++            _ => false,
++        })
++}
++
+@@ -663,0 +774,32 @@
++
++            let mut asides: Vec<(usize, Aside)> = Vec::new();
++            for (para_idx, para) in section.paragraphs.iter().enumerate() {
++                let mut found = Vec::new();
++                collect_asides(para, 0, &mut found);
++                asides.extend(found.into_iter().map(|a| (para_idx, a)));
++            }
++            // 머리말은 여러 쪽에 놓이고 각주는 앵커와 다른 쪽에 놓일 수 있다. 문서
++            // 어디든 그림이 있거나 머리말·각주가 그림을 품으면 바탕을 모르는 것으로 본다.
++            let plain = image_pages.is_empty()
++                && !asides.iter().any(|(_, a)| {
++                    a.place == AsidePlace::Page && a.paragraphs.iter().any(|p| holds_graphic(p, 0))
++                });
++            for (para_idx, aside) in &asides {
++                let page = page_index.get(&(sec_idx, *para_idx)).copied();
++                let host = &section.paragraphs[*para_idx];
++                let bg = match aside.place {
++                    AsidePlace::Page if plain => section_bg,
++                    AsidePlace::Caption(true)
++                        if plain && self.paragraph_background(host).is_none() =>
++                    {
++                        section_bg
++                    }
++                    AsidePlace::TextBox(bg) => bg,
++                    _ => Background::Unknown,
++                };
++                for p in aside.paragraphs {
++                    self.scan_paragraph(
++                        sec_idx, *para_idx, page, p, bg, None, None, opts, 0, &mut out,
++                    );
++                }
++            }
+@@ -664,0 +807 @@
++        out.sort_by_key(|f| (f.section, f.paragraph));
+@@ -673,0 +817,9 @@
++    /// 문단 자체의 배경 채우기.
++    fn paragraph_background(&self, para: &Paragraph) -> Option<Background> {
++        self.document
++            .doc_info
++            .para_shapes
++            .get(para.para_shape_id as usize)
++            .and_then(|ps| fill_background(self, ps.border_fill_id, BackgroundSource::Paragraph))
++    }
++
+@@ -690,7 +842 @@
+-        let para_bg = self
+-            .document
+-            .doc_info
+-            .para_shapes
+-            .get(para.para_shape_id as usize)
+-            .and_then(|ps| fill_background(self, ps.border_fill_id, BackgroundSource::Paragraph))
+-            .unwrap_or(container);
++        let para_bg = self.paragraph_background(para).unwrap_or(container);

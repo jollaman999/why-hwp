@@ -78,7 +78,7 @@ Shows what `text` leaves out and what a reader of the page does not see, for che
 |------|---------------|
 | `notes` | The text of headers, footers, footnotes, endnotes, captions and hidden comments |
 | `personal` | Resident registration numbers, card numbers, phone numbers (mobile and 02, with hyphens) and email addresses, in the body and in the notes. The values are masked with `*`. Registration and card numbers must pass their check digit |
-| `hidden` | Text in the color of its background, or under 1pt in size |
+| `hidden` | Text in the color of its background, or under 1pt in size, in the body, headers, footers, footnotes, endnotes and captions. The color is not judged where a picture may be behind the text |
 | `instructions` | Text that reads like an instruction to an AI or a program, such as one to ignore earlier instructions, with how sure the check is |
 
 Each line starts with the top-level paragraph that holds the item, as `text` numbers it. The checks go by rules and miss things: an empty list does not prove a document clean. Memos are listed by `info`, text in pictures by nothing. Deleted text of tracked changes is in `text -view original`. The exit code is 0 whatever is found. The built-in engine reads the document, so the first run compiles it as for `convert`.
