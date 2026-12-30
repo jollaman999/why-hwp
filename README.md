@@ -46,7 +46,7 @@ On Windows, a path written the MSYS way (`/c/dir/file.hwp`, as Git Bash and MSYS
 why-hwp text [-format plain|json] [-view accepted|original|markup] <file>
 ```
 
-Prints the text of an `.hwpx`, `.hwp` or `.docx` file, one block per line as `<loc><TAB><text>`. A loc points back into the document: `s0/p12` is paragraph 12 of section 0, `s0/p3/t0/r1/c2` is row 1, column 2 of the first table in paragraph 3. A cell with several paragraphs has one line per paragraph (`s0/p3/t0/r1/c2/p0`, `s0/p3/t0/r1/c2/p1`, ...); a cell with one paragraph has one line at the cell's loc. These are the locations `apply` takes. Text in text boxes is not part of the paragraph that anchors them: it has a line of its own after that paragraph (and after the cells of a table in it), with `#box` added to the anchor's loc (`s0/p12#box`) and one `\n` per text-box paragraph. A `#box` line is for reading only; `apply` does not edit text-box text. Memo bodies, headers, footers and footnotes are left out.
+Prints the text of an `.hwpx`, `.hwp` or `.docx` file, one block per line as `<loc><TAB><text>`. A loc points back into the document: `s0/p12` is paragraph 12 of section 0, `s0/p3/t0/r1/c2` is row 1, column 2 of the first table in paragraph 3. A cell with several paragraphs has one line per paragraph (`s0/p3/t0/r1/c2/p0`, `s0/p3/t0/r1/c2/p1`, ...); a cell with one paragraph has one line at the cell's loc. These are the locations `apply` takes. Text in text boxes is not part of the paragraph that anchors them: it has a line of its own after that paragraph (and after the cells of a table in it), with `#box` added to the anchor's loc (`s0/p12#box`) and one `\n` per text-box paragraph. A `#box` line is for reading only; `apply` does not edit text-box text. Memo bodies, headers, footers, footnotes and captions are left out: `info` shows the memos and `inspect` the others.
 
 In a document with tracked changes, `-view` picks what you see: `accepted` (default) is the text with every change accepted, which is what Hancom Office saves as TXT apart from line breaks and spacing; `original` is the text with every change rejected; `markup` shows both, inserted text as `[+text+]` and deleted text as `[-text-]` (a changed paragraph break shows as `\n` inside the marks). Locations do not change with the view: they number the paragraphs as stored, deleted and inserted ones included, so they are the locations `apply` takes. A paragraph that only exists in the other view has no line, and a paragraph whose break the view removes is shown joined with the next one of the same section or the same cell. Views work for `.hwpx`, `.hwp` (its insertion and deletion range tags, read from the ViewText stream when Hancom Office saved one) and `.docx` (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`); an `.hwp` gets the same locations and views as the `.hwpx` the built-in engine converts it to.
 
@@ -61,6 +61,23 @@ Shows sections, paragraphs, tables and their size, owner marks such as `(A)` or 
 `text` and `info` also read `.hwp` (HWP 5.0 binary) files and give the same locations as the `.hwpx` copy of the same document. Password-protected, DRM and distribution documents are refused with an error (exit code 1); they are not decrypted.
 
 An `.hwpx` or `.docx` whose XML nests elements more than 1024 deep, which takes about 170 tables inside one another, is refused with an error (exit code 1), by `apply` and `extract` too. So is a document with a part over 256 MiB once unpacked, with over 512 MiB of XML or HWP records in all, with over 1048576 paragraphs, or whose manifest gives two sections one id. Control characters in the text of a document, which a terminal could act on, are printed as `\u001b` and the like.
+
+### inspect
+
+```sh
+why-hwp inspect [-format plain|json] [-timeout 10m] <file.hwp|file.hwpx>
+```
+
+Shows what `text` leaves out and what a reader of the page does not see, for checking a document before it is published or handed to a program:
+
+| Line | What it lists |
+|------|---------------|
+| `notes` | The text of headers, footers, footnotes, endnotes, captions and hidden comments |
+| `personal` | Resident registration numbers, card numbers, phone numbers (mobile and 02, with hyphens) and email addresses, in the body and in the notes. The values are masked with `*`. Registration and card numbers must pass their check digit |
+| `hidden` | Text in the color of its background, or under 1pt in size |
+| `instructions` | Text that reads like an instruction to an AI or a program, such as one to ignore earlier instructions, with how sure the check is |
+
+Each line starts with the top-level paragraph that holds the item, as `text` numbers it. The checks go by rules and miss things: an empty list does not prove a document clean. Memos are listed by `info`, text in pictures by nothing. Deleted text of tracked changes is in `text -view original`. The exit code is 0 whatever is found. The built-in engine reads the document, so the first run compiles it as for `convert`.
 
 ### apply
 

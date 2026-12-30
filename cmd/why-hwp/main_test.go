@@ -142,6 +142,7 @@ var nonPathStringFlags = map[string][]string{
 	"convert":  {"to", "engine"},
 	"extract":  {"pages"},
 	"info":     {"format", "view"},
+	"inspect":  {"format"},
 	"render":   {"pages"},
 	"svgcheck": {"format"},
 	"svgfont":  {"family"},

@@ -104,6 +104,7 @@ var commandArgFlags = map[string]argFlags{
 	"convert":  {paths: []string{"o"}, bools: []string{"force"}},
 	"extract":  {paths: []string{"o"}, bools: []string{"force"}},
 	"info":     {},
+	"inspect":  {},
 	"render":   {paths: []string{"o"}, bools: []string{"force"}},
 	"svg2png":  {paths: []string{"o"}, bools: []string{"trim"}},
 	"svgcheck": {paths: []string{"regular", "bold"}},
