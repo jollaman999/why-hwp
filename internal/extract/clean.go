@@ -32,6 +32,35 @@ const (
 // and the built-in engine write it.
 const emptyPreview = "\r\n"
 
+// AfterEdit takes out of an edited package what only the text and objects
+// the edit removed explain. parts holds the edited parts by name and gets
+// the ones changed here. It returns the names of the parts to leave out.
+//
+// The preview text is emptied and the preview picture left out: both show
+// the document as it was, and Hancom Office writes them anew when it saves.
+// A BinData or Chart part the original refers to and the edited document
+// does not goes with its list entries. A title that was text of the
+// document, as the one Hancom Office takes from the first line is, is
+// emptied when that text is gone.
+func AfterEdit(zr *zip.Reader, parts map[string][]byte) (map[string]bool, error) {
+	files := map[string]*zip.File{}
+	for _, f := range zr.File {
+		files[f.Name] = f
+	}
+	removed := map[string]bool{}
+	resetPreview(files, parts, removed)
+	if _, _, err := pruneData(zr, files, parts, removed, false); err != nil {
+		return nil, fmt.Errorf("binary data: %w", err)
+	}
+	if err := cleanMetadata(files, parts, removed, false); err != nil {
+		return nil, fmt.Errorf("%s: %w", hpfName, err)
+	}
+	if err := fixLists(files, parts, removed, nil); err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
 // cleanCut takes out of a cut package every part and entry that is not
 // known to belong to what is kept, as it can hold what was cut. names are
 // the section parts of the original; parts holds the cut ones that stay.

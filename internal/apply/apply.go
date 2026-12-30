@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jollaman999/why-hwp/internal/extract"
 	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
@@ -98,6 +99,9 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 			return nil, fmt.Errorf("%s: %w", hpfName, err)
 		}
 	}
+	if ed.removed, err = extract.AfterEdit(zr, ed.parts); err != nil {
+		return nil, err
+	}
 	data, err := ed.write(zr)
 	if err != nil {
 		return nil, err
@@ -126,7 +130,10 @@ type editor struct {
 	opt   Options
 	files map[string]*zip.File
 	parts map[string][]byte // edited parts
-	secs  []*section
+	// removed are the parts to leave out: what only removed text or objects
+	// used, and the preview picture.
+	removed map[string]bool
+	secs    []*section
 
 	header   []byte
 	nextMark int // next hp:insertBegin/deleteBegin Id
@@ -1354,6 +1361,9 @@ func (ed *editor) write(zr *zip.Reader) ([]byte, error) {
 		}
 	}
 	for _, f := range order {
+		if ed.removed[f.Name] {
+			continue
+		}
 		var err error
 		switch data, edited := ed.parts[f.Name]; {
 		case f.Name == "mimetype" && f.Method != zip.Store:

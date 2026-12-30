@@ -524,10 +524,16 @@ func TestPackage(t *testing.T) {
 	if out.File[0].Name != "mimetype" || out.File[0].Method != zip.Store {
 		t.Errorf("first entry %s method %d", out.File[0].Name, out.File[0].Method)
 	}
-	if len(out.File) != len(in.File)+1 {
-		t.Fatalf("%d entries, want %d", len(out.File), len(in.File)+1)
+	var kept []*zip.File
+	for _, f := range in.File {
+		if f.Name != "Preview/PrvImage.png" { // it shows the document before the edit
+			kept = append(kept, f)
+		}
 	}
-	for i, f := range in.File {
+	if len(kept) != len(in.File)-1 || len(out.File) != len(kept)+1 {
+		t.Fatalf("%d entries, want %d", len(out.File), len(in.File))
+	}
+	for i, f := range kept {
 		g := out.File[i]
 		if g.Name != f.Name || g.Method != f.Method {
 			t.Errorf("entry %d: %s/%d, want %s/%d", i, g.Name, g.Method, f.Name, f.Method)
@@ -1171,5 +1177,105 @@ func TestParseSpecNewOps(t *testing.T) {
 	}
 	if s.Ops[0].CharShape != "s0/p2" || s.Ops[1].Op != "delete_memo" || s.Ops[1].Find != "메모" {
 		t.Errorf("parsed %+v", s.Ops)
+	}
+}
+
+// repack returns src with some parts replaced and others added.
+func repack(t *testing.T, src []byte, replace, add map[string]string) []byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(src), int64(len(src)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	put := func(name, data string, method uint16) {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(w, data)
+	}
+	for _, f := range zr.File {
+		data, ok := replace[f.Name]
+		if !ok {
+			data = part(t, src, f.Name)
+		}
+		put(f.Name, data, f.Method)
+	}
+	for name, data := range add {
+		put(name, data, zip.Deflate)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// holders lists the parts of a package that hold s.
+func holders(t *testing.T, data []byte, s string) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, f := range zr.File {
+		if strings.Contains(part(t, data, f.Name), s) {
+			out = append(out, f.Name)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// Untracked, text and objects an edit removes are in no part of the
+// package. Tracked, they are only where the tracked deletion keeps them.
+func TestNothingLeft(t *testing.T) {
+	src := readSample(t)
+	const (
+		sec    = "Contents/section0.xml"
+		hpf    = "Contents/content.hpf"
+		image  = "BinData/image1.png"
+		secret = "SECRET 첫 줄"
+	)
+	raw := part(t, src, sec)
+	if !strings.Contains(raw, "샘플 사업 계획서") || !strings.Contains(part(t, src, hpf), "샘플 사업 계획서") {
+		t.Fatal("the sample's title is not its first line")
+	}
+	raw = strings.Replace(raw, "샘플 사업 계획서", secret, 1)
+	pic := strings.Index(raw, `binaryItemIDRef="image1"`)
+	at := strings.LastIndex(raw[:pic], "<hp:pic ")
+	raw = raw[:at] + `<hp:chart id="901" chartIDRef="Chart/chart1.xml"/>` + raw[at:]
+	src = repack(t, src, map[string]string{
+		sec:                    raw,
+		hpf:                    strings.Replace(part(t, src, hpf), "샘플 사업 계획서", secret, 1),
+		"Preview/PrvText.txt":  secret,
+		"Preview/PrvImage.png": secret,
+		image:                  secret,
+	}, map[string]string{"Chart/chart1.xml": "<c>" + secret + "</c>", "Chart/chart2.xml": "<c>unused before the edit</c>"})
+	ops := []Op{{Op: "set_text", Loc: "s0/p0", Text: str("가림")}, {Op: "delete", Loc: "s0/p9"}}
+
+	res := applyOps(t, src, false, ops...)
+	if got := holders(t, res.Data, secret); got != "" {
+		t.Errorf("untracked: %q is still in %s", secret, got)
+	}
+	if got := holders(t, res.Data, "image1"); got != "" {
+		t.Errorf("untracked: %s still names image1", got)
+	}
+	if part(t, res.Data, "Preview/PrvText.txt") != "\r\n" || holders(t, res.Data, "unused before the edit") == "" {
+		t.Error("untracked: preview text not emptied, or a part the edit has nothing to do with is gone")
+	}
+
+	res = applyOps(t, src, true, ops...)
+	got := strings.Fields(holders(t, res.Data, secret))
+	sort.Strings(got)
+	if want := image + " Chart/chart1.xml " + hpf + " " + sec; strings.Join(got, " ") != want {
+		t.Errorf("tracked: %q is in %v, want %s", secret, got, want)
+	}
+
+	// A title that is not the removed text stays.
+	res = applyOps(t, src, false, Op{Op: "set_text", Loc: "s0/p2", Text: str("x")})
+	if !strings.Contains(part(t, res.Data, hpf), "<opf:title>"+secret+"</opf:title>") {
+		t.Error("the title went with an edit elsewhere")
 	}
 }
