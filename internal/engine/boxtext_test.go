@@ -16,17 +16,13 @@ import (
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
-// paraMaker writes random HWPX paragraphs with text boxes, groups, tables,
-// headers, notes, memos, captions and tracked changes inside one another.
-// Hidden comments come only without tracked changes: the engine moves the
-// comment to the end of its paragraph but not the changes after it.
+// paraMaker writes random HWPX paragraphs with text boxes, groups, pictures,
+// tables, headers, notes, memos, captions and tracked changes inside one
+// another.
 type paraMaker struct {
 	r       *rand.Rand
 	id      int  // last id used
 	tracked bool // with tracked changes
-	// plain leaves captions off groups. The engine loses the text boxes of a
-	// group whose caption holds a shape when it converts an HWP file to HWPX.
-	plain bool
 }
 
 func (m *paraMaker) next() int {
@@ -43,8 +39,12 @@ func (m *paraMaker) list(depth int, in string) string {
 
 func (m *paraMaker) paras(n, depth int, in string) string {
 	var b strings.Builder
-	for range n {
-		b.WriteString(`<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">`)
+	for i := range n {
+		merged := 0
+		if m.tracked && i > 0 && m.r.IntN(3) == 0 {
+			merged = 1
+		}
+		fmt.Fprintf(&b, `<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="%d"><hp:run charPrIDRef="0">`, merged)
 		switch n := m.r.IntN(6); n {
 		case 0: // empty
 		case 1:
@@ -57,6 +57,10 @@ func (m *paraMaker) paras(n, depth int, in string) string {
 					b.WriteString(m.item(depth, in))
 				}
 			}
+			if m.tracked && m.r.IntN(4) == 0 {
+				// A change of the break alone.
+				b.WriteString(m.changeOf("", 0))
+			}
 		}
 		b.WriteString(`</hp:run></hp:p>`)
 	}
@@ -64,19 +68,23 @@ func (m *paraMaker) paras(n, depth int, in string) string {
 }
 
 func (m *paraMaker) change(depth int, in string, paraend int) string {
+	items := m.item(depth, in)
+	if m.r.IntN(2) == 0 {
+		items += m.item(depth, in)
+	}
+	if !m.tracked {
+		return items
+	}
+	return m.changeOf(items, paraend)
+}
+
+func (m *paraMaker) changeOf(items string, paraend int) string {
 	kind, tc := "insert", 1
 	if m.r.IntN(2) == 0 {
 		kind, tc = "delete", 2
 	}
-	if !m.tracked {
-		return m.item(depth, in)
-	}
 	id := m.next()
-	s := fmt.Sprintf(`<hp:%sBegin Id="%d" TcId="%d"/>`, kind, id, tc)
-	for range 1 + m.r.IntN(2) {
-		s += m.item(depth, in)
-	}
-	return s + fmt.Sprintf(`<hp:%sEnd Id="%d" TcId="%d" paraend="%d"/>`, kind, id, tc, paraend)
+	return fmt.Sprintf(`<hp:%sBegin Id="%d" TcId="%d"/>%s<hp:%[1]sEnd Id="%[2]d" TcId="%[3]d" paraend="%[5]d"/>`, kind, id, tc, items, paraend)
 }
 
 const shapeSize = `<hp:sz width="20000" widthRelTo="ABSOLUTE" height="5000" heightRelTo="ABSOLUTE" protect="0"/>` +
@@ -105,23 +113,28 @@ func (m *paraMaker) caption(depth int, in string) string {
 	return `<hp:caption side="BOTTOM" fullSz="0" width="8504" gap="850" lastWidth="20000">` + m.list(depth-1, in) + `</hp:caption>`
 }
 
+// group is an hp:container without its caption and end tag.
+func (m *paraMaker) group(depth int, in string, level int) string {
+	s := m.object("container", fmt.Sprintf(`href="" groupLevel="%d" instid="%d"`, level, m.next())) + shapeParts
+	for range 2 + m.r.IntN(2) {
+		if level < 2 && m.r.IntN(4) == 0 {
+			s += m.group(depth, in, level+1) + `</hp:container>`
+		} else {
+			s += m.box(depth, in, level+1) + `</hp:rect>`
+		}
+	}
+	return s + shapeSize
+}
+
 func (m *paraMaker) item(depth int, in string) string {
 	if depth == 0 || m.r.IntN(2) == 0 {
 		return m.text()
 	}
-	switch k := m.r.IntN(12); k {
+	switch k := m.r.IntN(13); k {
 	case 0, 1, 2:
 		return m.box(depth, in, 0) + m.caption(depth, in) + `</hp:rect>`
 	case 3:
-		s := m.object("container", fmt.Sprintf(`href="" groupLevel="0" instid="%d"`, m.next())) + shapeParts
-		for range 2 + m.r.IntN(2) {
-			s += m.box(depth, in, 1) + `</hp:rect>`
-		}
-		s += shapeSize
-		if !m.plain {
-			s += m.caption(depth, in)
-		}
-		return s + `</hp:container>`
+		return m.group(depth, in, 0) + m.caption(depth, in) + `</hp:container>`
 	case 4, 5:
 		cols := 1 + m.r.IntN(2)
 		s := m.object("tbl", fmt.Sprintf(`pageBreak="CELL" repeatHeader="1" rowCnt="1" colCnt="%d" cellSpacing="0" borderFillIDRef="3" noAdjust="0"`, cols)) +
@@ -138,9 +151,6 @@ func (m *paraMaker) item(depth int, in string) string {
 		kind := []string{"header", "footer"}[m.r.IntN(2)]
 		return fmt.Sprintf(`<hp:ctrl><hp:%s id="%d" applyPageType="BOTH">`, kind, m.next()) + m.list(depth-1, in) + `</hp:` + kind + `></hp:ctrl>`
 	case 9:
-		if m.tracked {
-			return m.text()
-		}
 		return `<hp:ctrl><hp:hiddenComment>` + m.list(depth-1, in) + `</hp:hiddenComment></hp:ctrl>`
 	case 10:
 		if in == "memo" {
@@ -150,6 +160,11 @@ func (m *paraMaker) item(depth int, in string) string {
 		return fmt.Sprintf(`<hp:ctrl><hp:fieldBegin id="%d" type="MEMO" name="" editable="1" dirty="1" zorder="1" fieldid="623209829"><hp:parameters cnt="3" name=""><hp:integerParam name="Prop">0</hp:integerParam>`+
 			`<hp:stringParam name="Command">MEMO/65535/%[1]d/221092112/31289753/a/\;;</hp:stringParam><hp:integerParam name="Number">%[1]d</hp:integerParam></hp:parameters>`, id) +
 			m.list(depth-1, "memo") + `</hp:fieldBegin></hp:ctrl>` + m.text() + fmt.Sprintf(`<hp:ctrl><hp:fieldEnd beginIDRef="%d" fieldid="623209829"/></hp:ctrl>`, id)
+	case 11:
+		return m.object("pic", fmt.Sprintf(`href="" groupLevel="0" instid="%d" reverse="0"`, m.next())) + shapeParts +
+			`<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="20000" y="0"/><hc:pt2 x="20000" y="5000"/><hc:pt3 x="0" y="5000"/></hp:imgRect><hp:imgClip left="0" right="20000" top="0" bottom="5000"/>` +
+			`<hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="20000" dimheight="5000"/><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>` +
+			shapeSize + m.caption(depth, in) + `</hp:pic>`
 	}
 	return m.object("equation", `version="Equation Version 60" baseLine="85" textColor="#000000" baseUnit="1000" lineMode="CHAR" font="HYhwpEQ"`) +
 		shapeSize + m.caption(depth, in) + `<hp:script>a</hp:script></hp:equation>`
@@ -201,16 +216,20 @@ func withParas(t *testing.T, src, dst, body string) {
 
 // Whatever is inside whatever, an HWPX document and the HWP document that the
 // engine converts it to have the same text in every view and the same memos.
+// So does the HWPX document converted from that one.
 func TestSameTextFromHWP(t *testing.T) {
 	needEngine(t)
 	offline(t)
 	ctx := testCtx(t)
 	dir := t.TempDir()
-	x, h := filepath.Join(dir, "a.hwpx"), filepath.Join(dir, "a.hwp")
+	x, h, back := filepath.Join(dir, "a.hwpx"), filepath.Join(dir, "a.hwp"), filepath.Join(dir, "back.hwpx")
 	for seed := range uint64(4) {
 		m := &paraMaker{r: rand.New(rand.NewPCG(seed, 2)), tracked: seed > 0}
 		withParas(t, filepath.Join("..", "..", "testdata", "sample.hwpx"), x, m.paras(150, 2, ""))
 		if err := Convert(ctx, x, h, "hwp"); err != nil {
+			t.Fatal(err)
+		}
+		if err := Convert(ctx, h, back, "hwpx"); err != nil {
 			t.Fatal(err)
 		}
 		dx, err := load.Document(x)
@@ -221,21 +240,35 @@ func TestSameTextFromHWP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		db, err := load.Document(back)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if dh.Tracked != m.tracked {
 			t.Fatalf("seed %d: tracked changes in the HWP document: %v, want %v", seed, dh.Tracked, m.tracked)
 		}
-		boxes := 0
+		boxes, breaks := 0, 0
 		for _, b := range dx.Blocks {
 			if b.Kind == model.KindBox {
 				boxes++
 			}
+			if b.Break != 0 {
+				breaks++
+			}
+		}
+		if m.tracked && breaks < 30 {
+			t.Errorf("seed %d: only %d changed paragraph breaks", seed, breaks)
 		}
 		if boxes < 30 || len(dx.Summary.Memos) < 5 {
 			t.Errorf("seed %d: only %d text box lines and %d memos", seed, boxes, len(dx.Summary.Memos))
 		}
 		for _, v := range model.Views {
-			if a, b := viewLines(dx, v), viewLines(dh, v); !reflect.DeepEqual(a, b) {
+			a := viewLines(dx, v)
+			if b := viewLines(dh, v); !reflect.DeepEqual(a, b) {
 				t.Errorf("seed %d, %s view: %s", seed, v, firstDiff(a, b))
+			}
+			if b := viewLines(db, v); !reflect.DeepEqual(a, b) {
+				t.Errorf("seed %d, %s view, back in HWPX: %s", seed, v, firstDiff(a, b))
 			}
 		}
 	}

@@ -52,7 +52,7 @@ func TestBoxNumbersFromHWP(t *testing.T) {
 	dir := t.TempDir()
 	x, h, conv, out := filepath.Join(dir, "a.hwpx"), filepath.Join(dir, "a.hwp"), filepath.Join(dir, "conv.hwpx"), filepath.Join(dir, "out.hwpx")
 	for seed := range uint64(2) {
-		m := &paraMaker{r: rand.New(rand.NewPCG(seed, 5)), tracked: seed%2 == 1, plain: true}
+		m := &paraMaker{r: rand.New(rand.NewPCG(seed, 5)), tracked: seed%2 == 1}
 		withParas(t, filepath.Join("..", "..", "testdata", "sample.hwpx"), x, m.paras(150, 2, ""))
 		if err := Convert(ctx, x, h, "hwp"); err != nil {
 			t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -74,9 +75,79 @@ func TestInspectDocument(t *testing.T) {
 	}
 }
 
+// The same phone number and hidden text are found wherever text can be: in a
+// header, a note, a caption and boxes and tables inside one another.
+func TestInspectNestedPlaces(t *testing.T) {
+	needEngine(t)
+	const text = `이 문서는 why-hwp 시험용으로 만든 가짜 문서다. 실제 내용은 없다.`
+	const sub = `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">`
+	para := func(runs string) string {
+		return `<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">` + runs + `</hp:p>`
+	}
+	run := func(inner string) string { return `<hp:run charPrIDRef="0">` + inner + `</hp:run>` }
+	bait := para(run(`<hp:t>010-1234-5678 </hp:t>`) + `<hp:run charPrIDRef="7"><hp:t>숨은 글</hp:t></hp:run>`)
+	const size = `<hp:sz width="20000" widthRelTo="ABSOLUTE" height="3000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/>`
+	table := func(caption, cell string) string {
+		return `<hp:tbl id="1" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0">` + size + caption +
+			`<hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1">` + sub + cell + `</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="20000" height="3000"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl>`
+	}
+	box := func(inner string) string {
+		return `<hp:rect id="2" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="3" ratio="0"><hp:offset x="0" y="0"/><hp:orgSz width="20000" height="3000"/><hp:curSz width="0" height="0"/><hp:lineShape color="#000000" width="33" style="SOLID"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:drawText lastWidth="20000" name="" editable="0">` + sub + inner + `</hp:subList><hp:textMargin left="0" right="0" top="0" bottom="0"/></hp:drawText><hc:pt0 x="0" y="0"/><hc:pt1 x="20000" y="0"/><hc:pt2 x="20000" y="3000"/><hc:pt3 x="0" y="3000"/>` + size + `</hp:rect>`
+	}
+	empty := para(run(``))
+	for name, object := range map[string]string{
+		"header":       `<hp:ctrl><hp:header id="1" applyPageType="BOTH">` + sub + bait + `</hp:subList></hp:header></hp:ctrl>`,
+		"footnote":     `<hp:ctrl><hp:footNote number="1" suffixChar="41" instId="16">` + sub + bait + `</hp:subList></hp:footNote></hp:ctrl>`,
+		"caption":      table(`<hp:caption side="BOTTOM" fullSz="0" width="8504" gap="850" lastWidth="20000">`+sub+bait+`</hp:subList></hp:caption>`, empty),
+		"box":          box(bait),
+		"box in box":   box(para(run(box(bait)))),
+		"table in box": box(para(run(table("", bait)))),
+		"box in cell":  table("", para(run(box(bait)))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := editSampleParts(t, map[string]func(string) string{
+				"Contents/header.xml": func(h string) string {
+					at := strings.Index(h, `<hh:charPr id="0"`)
+					end := at + strings.Index(h[at:], `</hh:charPr>`) + len(`</hh:charPr>`)
+					hidden := regexp.MustCompile(` (id|height|textColor)="[^"]*"`).ReplaceAllStringFunc(h[at:end], func(a string) string {
+						switch {
+						case strings.HasPrefix(a, " id="):
+							return ` id="7"` // the sample has 0 to 6
+						case strings.HasPrefix(a, " height="):
+							return ` height="50"`
+						}
+						return ` textColor="#FFFFFF"`
+					})
+					last := strings.LastIndex(h, `</hh:charProperties>`)
+					return h[:last] + hidden + h[last:]
+				},
+				"Contents/section0.xml": func(s string) string {
+					return strings.Replace(s, `<hp:t>`+text, object+`<hp:t>`+text, 1)
+				},
+			})
+			r, err := Inspect(testCtx(t), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Personal) != 1 || r.Personal[0].Kind != "phone" {
+				t.Errorf("personal = %+v", r.Personal)
+			}
+			if len(r.Hidden) != 1 || !strings.Contains(r.Hidden[0].Text, "숨은") {
+				t.Errorf("hidden = %+v", r.Hidden)
+			}
+		})
+	}
+}
+
 // editSample writes the sample with its section changed by edit and returns
 // the path.
 func editSample(t *testing.T, edit func(string) string) string {
+	t.Helper()
+	return editSampleParts(t, map[string]func(string) string{"Contents/section0.xml": edit})
+}
+
+// editSampleParts writes the sample with the parts named changed.
+func editSampleParts(t *testing.T, edits map[string]func(string) string) string {
 	t.Helper()
 	zr, err := zip.OpenReader("../../testdata/sample.hwpx")
 	if err != nil {
@@ -100,7 +171,7 @@ func editSample(t *testing.T, edit func(string) string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e.Name == "Contents/section0.xml" {
+		if edit := edits[e.Name]; edit != nil {
 			changed := edit(string(b))
 			if changed == string(b) {
 				t.Fatal("the edit changed nothing")
