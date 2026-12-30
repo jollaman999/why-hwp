@@ -146,6 +146,30 @@ func TestChangesMerged(t *testing.T) {
 	}
 }
 
+// Joining paragraphs that hold text boxes inside a text box moves the lines
+// text prints for these, which is no loss of text.
+func TestChangesNestedBoxes(t *testing.T) {
+	box := func(paras ...string) string {
+		return `<hp:rect><hp:drawText><hp:subList>` + strings.Join(paras, "") + `</hp:subList></hp:drawText></hp:rect>`
+	}
+	run := func(before, inner, after string) string {
+		return para(`<hp:t>` + before + `</hp:t>` + box(tp(inner)) + `<hp:t>` + after + `</hp:t>`)
+	}
+	src := changesDoc(t, tp("그대로"), para(box(run("가", "속1", "나{2-다-¶}"), run("라", "속2", "마"))))
+	for act, want := range map[ChangeAction]string{
+		AcceptChanges: "p0=샘플 사업 계획서|p1=|p1#box=속1\n속2\n가나라마",
+		RejectChanges: "p0=샘플 사업 계획서|p1=|p1#box=속1\n가나다\n속2\n라마",
+	} {
+		res, err := Changes(src, ChangeOptions{Action: act})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sectionTexts(t, res.Data); got != want {
+			t.Errorf("action %d: %q\nwant %q", act, got, want)
+		}
+	}
+}
+
 func TestChangesShapes(t *testing.T) {
 	shaped := strings.Replace(strings.Replace(tp("가"), `paraPrIDRef="0"`, `paraPrIDRef="2" paraTcId="6"`, 1), `charPrIDRef="0"`, `charPrIDRef="2" charTcId="5"`, 1)
 	src := changesDoc(t, tp("그대로"), shaped)

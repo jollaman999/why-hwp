@@ -104,6 +104,58 @@ func (s Spans) Changed() bool {
 	return false
 }
 
+// Lines collects the text of a paragraph list in an object, one line per
+// paragraph. The paragraphs of a text box inside the list come before the
+// paragraph that holds it, each on a line of its own, so the lines are in the
+// order in which the paragraphs end. The hwpx and the hwp reader both use it.
+type Lines struct {
+	Text   Spans
+	Count  int
+	Nested bool // a text box is inside another
+
+	brk   Change // change of the line break to add before the next line
+	cover Change // change that covers all of the last line
+}
+
+// Add adds the line of a paragraph whose break has the change brk.
+func (l *Lines) Add(line Spans, brk Change) {
+	if l.Count > 0 {
+		l.Text.Add("\n", l.brk)
+	}
+	l.Text.Append(line)
+	l.Count++
+	l.brk, l.cover = brk, line.cover()
+}
+
+// Break adds c to the change of the last line break.
+func (l *Lines) Break(c Change) { l.brk |= c }
+
+// Box adds the paragraphs that add puts in, those of a text box with the
+// change c inside the paragraph whose line comes next. A changed break before
+// them joins the paragraph before to that one and not to the text box, so it
+// is left as a line break unless the change takes the whole line.
+func (l *Lines) Box(c Change, add func() error) error {
+	brk, n := l.brk, l.Count
+	l.brk &= l.cover
+	err := add()
+	if l.Count == n {
+		l.brk = brk
+		return err
+	}
+	l.Nested = true
+	l.brk = c
+	return err
+}
+
+// cover returns the change that covers all of s.
+func (s Spans) cover() Change {
+	c := Inserted | Deleted
+	for _, sp := range s {
+		c &= sp.Change
+	}
+	return c
+}
+
 // Text returns the spans as shown in view v.
 func (s Spans) Text(v View) string {
 	var b strings.Builder
@@ -220,7 +272,7 @@ func (b Block) render(v View) Block {
 		sp = append(Spans(nil), sp...)
 		sp.Add("\n", b.Break)
 	}
-	return Block{Loc: b.Loc, Kind: b.Kind, Text: sp.Text(v)}
+	return Block{Loc: b.Loc, Kind: b.Kind, Text: sp.Text(v), Stored: b.Stored}
 }
 
 // nextPara returns the index of the paragraph after bs[i] in the same

@@ -19,7 +19,8 @@
 // headers, footers, footnotes and picture captions are not part of the
 // text. Text-box text is not part of the paragraph that anchors it: it
 // follows that paragraph, and any table cells of it, as one KindBox Block
-// with one line per text-box paragraph.
+// with one line per text-box paragraph. The paragraphs of a text box inside
+// another come before the paragraph that holds it (see Lines).
 //
 // # Locations
 //
@@ -79,6 +80,11 @@ type Block struct {
 	Spans Spans  `json:"-"`
 	Break Change `json:"-"` // change that covers the paragraph break
 	Whole Change `json:"-"` // change that covers all of the paragraph, break included
+
+	// Stored is set by the hwpx reader on a KindBox block with a text box
+	// inside another: its text without line breaks between paragraphs, in the
+	// order it is stored, which joining paragraphs does not change.
+	Stored Spans `json:"-"`
 }
 
 // Document is what a reader returns.

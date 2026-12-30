@@ -187,7 +187,7 @@ func TestParaText(t *testing.T) {
 	if len(w.memoAnchors) != 1 || w.memoAnchors[0].num != 7 || w.doc.Summary.Memos[0].Loc != "s0/p0" {
 		t.Errorf("memo anchors = %+v, memos = %+v", w.memoAnchors, w.doc.Summary.Memos)
 	}
-	if got, brk := plainText(para, nil, 0); got.Text(model.ViewMarkup) != "A\tB\nC- DE\U0001F600" || brk != 0 {
+	if got, brk := plainText(para, nil, 0, nil); got.Text(model.ViewMarkup) != "A\tB\nC- DE\U0001F600" || brk != 0 {
 		t.Errorf("plainText = %q, %v", got.Text(model.ViewMarkup), brk)
 	}
 }
@@ -631,8 +631,8 @@ func TestMergedParagraph(t *testing.T) {
 			t.Errorf("%s: %d blocks in the original view, want 2", c.name, n)
 		}
 	}
-	box := joinLines([]*node{trackedPara(units("AB"), two), merged(trackedPara(units("C"), nil))}, 0)
-	if got := box.Text(model.ViewAccepted); got != "AC" {
+	box, _ := joinLines([]*node{trackedPara(units("AB"), two), merged(trackedPara(units("C"), nil))}, 0)
+	if got := box.Text.Text(model.ViewAccepted); got != "AC" {
 		t.Errorf("text box: %q", got)
 	}
 }

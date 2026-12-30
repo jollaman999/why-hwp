@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -765,7 +766,8 @@ func (w *walker) pairMemos() {
 	used := make([]bool, len(w.memoBodies))
 	paired := make([]bool, len(anchors))
 	pair := func(i int, a memoAnchor, b memoBody) {
-		sp := joinLines(b.paras, a.change)
+		body, _ := joinLines(b.paras, a.change)
+		sp := body.Text
 		if a.idx >= 0 {
 			memos[a.idx].Text = sp.Text(model.ViewAccepted)
 		}
@@ -953,12 +955,17 @@ func (cs changes) at(i int) model.Change {
 
 // plainText is the text of one paragraph without its controls, and the
 // change that takes its break. next is the paragraph after it, or nil. outer is the change of the object the
-// paragraph is in, which covers all of it.
-func plainText(n, next *node, outer model.Change) (model.Spans, model.Change) {
+// paragraph is in, which covers all of it. object, when not nil, is called for
+// each object control with its change.
+func plainText(n, next *node, outer model.Change, object func(ctrl *node, ch model.Change)) (model.Spans, model.Change) {
 	cs := paraChanges(n)
 	cs.outer = outer
 	var t textBuilder
-	readText(n, cs, &t, nil)
+	readText(n, cs, &t, func(c uint16, _ uint32, ctrl *node, ch model.Change) {
+		if c == 11 && ctrl != nil && object != nil {
+			object(ctrl, ch)
+		}
+	})
 	if cs.delEnd && next != nil && isMerged(next) {
 		cs.brk |= model.Deleted
 	}
@@ -1013,24 +1020,27 @@ func readText(n *node, cs changes, t *textBuilder, each func(c uint16, id uint32
 }
 
 // joinLines joins the text of a paragraph list in an object with change
-// outer, one line per paragraph. The line break after a paragraph has the
-// change that takes its break.
-func joinLines(paras []*node, outer model.Change) model.Spans {
-	var out model.Spans
-	var brk model.Change
-	for i, p := range paras {
-		if i > 0 {
-			out.Add("\n", brk)
+// outer and of the text boxes in it, one line per paragraph. The line break
+// after a paragraph has the change that takes its break. text tells whether
+// any line has text.
+func joinLines(paras []*node, outer model.Change) (out model.Lines, text bool) {
+	var add func(paras []*node, outer model.Change)
+	add = func(paras []*node, outer model.Change) {
+		for i, p := range paras {
+			line, brk := plainText(p, nextPara(paras[i+1:]), outer, func(ctrl *node, ch model.Change) {
+				if ctrlHeaderID(ctrl) != ctrlShape {
+					return
+				}
+				for _, box := range boxLists(ctrl, nil) {
+					out.Box(ch, func() error { add(box, ch); return nil })
+				}
+			})
+			out.Add(line, brk)
+			text = text || line.Len() > 0
 		}
-		var line model.Spans
-		var next *node
-		if i+1 < len(paras) {
-			next = paras[i+1]
-		}
-		line, brk = plainText(p, next, outer)
-		out.Append(line)
 	}
-	return out
+	add(paras, outer)
+	return out, text
 }
 
 // textBuilder collects UTF-16 code units and strings in order, split by
@@ -1161,7 +1171,7 @@ func (w *walker) para(n, next *node, loc, box string) paraResult {
 				}
 				boxes.Append(b)
 			}
-			w.listMarks(boxParas(ctrl, nil), model.MarkPlace{Loc: box}, ch)
+			w.boxMarks(ctrl, model.MarkPlace{Loc: box}, ch)
 			w.captionMarks(ctrl, at, ch)
 		default:
 			// Headers, footers, footnotes, endnotes, hidden comments and
@@ -1293,21 +1303,19 @@ func (w *walker) cell(lh *node, paras []*node, tblLoc string) {
 // control, which covers the text boxes.
 // A LIST_HEADER directly under the control is the caption and is skipped.
 func (w *walker) shape(ctrl *node, loc string, change model.Change) model.Spans {
-	paras := boxParas(ctrl, func(pic *node) {
+	lists := boxLists(ctrl, func(pic *node) {
 		w.doc.Summary.Pictures = append(w.doc.Summary.Pictures, model.Picture{Loc: loc, Ref: pictureRef(pic.data)})
 	})
-	for _, p := range paras {
-		if sp, _ := plainText(p, nil, change); sp.Len() > 0 {
-			return joinLines(paras, change)
-		}
+	if out, text := joinLines(slices.Concat(lists...), change); text || out.Nested {
+		return out.Text
 	}
 	return nil
 }
 
-// boxParas returns the paragraphs of the text boxes in a 'gso ' control and
+// boxLists returns the paragraphs of each text box in a 'gso ' control and
 // calls pic, when not nil, for every picture.
-func boxParas(ctrl *node, pic func(*node)) []*node {
-	var paras []*node
+func boxLists(ctrl *node, pic func(*node)) [][]*node {
+	var lists [][]*node
 	var walk func(nodes []*node)
 	walk = func(nodes []*node) {
 		for i := 0; i < len(nodes); i++ {
@@ -1319,9 +1327,10 @@ func boxParas(ctrl *node, pic func(*node)) []*node {
 				}
 			case tagListHeader:
 				j := i + 1
-				for ; j < len(nodes) && nodes[j].tag == tagParaHeader; j++ {
-					paras = append(paras, nodes[j])
+				for j < len(nodes) && nodes[j].tag == tagParaHeader {
+					j++
 				}
+				lists = append(lists, nodes[i+1:j])
 				i = j - 1
 				continue
 			}
@@ -1333,7 +1342,7 @@ func boxParas(ctrl *node, pic func(*node)) []*node {
 			walk([]*node{k})
 		}
 	}
-	return paras
+	return lists
 }
 
 // pictureRef returns the BinItem id of HWPTAG_SHAPE_COMPONENT_PICTURE

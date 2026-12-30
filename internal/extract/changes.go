@@ -1065,7 +1065,13 @@ func viewText(zr *zip.Reader, v model.View, m viewMarks) ([]viewLine, string, in
 	var boxes strings.Builder
 	for _, b := range d.InView(v).Blocks {
 		if b.Kind == model.KindBox {
-			boxes.WriteString(strings.ReplaceAll(b.Text, "\n", ""))
+			text := b.Text
+			if b.Stored != nil {
+				var sp model.Spans
+				sp.Append(b.Stored)
+				text = sp.Text(v)
+			}
+			boxes.WriteString(strings.ReplaceAll(text, "\n", ""))
 			continue
 		}
 		if !slices.ContainsFunc(m.tables, func(t string) bool { return within(b.Loc, t) }) {

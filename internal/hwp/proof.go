@@ -150,7 +150,7 @@ func (w *walker) ctrlMarks(c uint16, ctrl *node, at model.MarkPlace, change mode
 		return
 	}
 	if id == ctrlShape {
-		w.listMarks(boxParas(ctrl, nil), at.Box(), change)
+		w.boxMarks(ctrl, at.Box(), change)
 	}
 	w.captionMarks(ctrl, at, change)
 	if id == ctrlTable {
@@ -163,6 +163,14 @@ func (w *walker) ctrlMarks(c uint16, ctrl *node, at model.MarkPlace, change mode
 			w.listMarks(cells[i:j], at, change)
 			i = j
 		}
+	}
+}
+
+// boxMarks adds the proofreading marks in the text boxes of the 'gso ' control
+// ctrl, whose place is at.
+func (w *walker) boxMarks(ctrl *node, at model.MarkPlace, change model.Change) {
+	for _, box := range boxLists(ctrl, nil) {
+		w.listMarks(box, at, change)
 	}
 }
 

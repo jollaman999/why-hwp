@@ -89,10 +89,16 @@ func TestProofMarks(t *testing.T) {
 // The test documents below are lists of paragraphs, written both as HWP
 // records and as HWPX.
 type (
-	tPara []any  // string, tDel, tMark and tObj
+	tPara []any  // string, tDel, tTrack, tMark and tObj
 	tDel  string // text of a tracked deletion
 	tMark struct{ insert, text any }
-	tObj  struct {
+	// tTrack is a tracked deletion, or insertion, of items; brk takes the
+	// break of the paragraph too, at whose end it must be.
+	tTrack struct {
+		ins, brk bool
+		items    tPara
+	}
+	tObj struct {
 		kind    string
 		paras   []tPara // of a table: one cell each
 		caption tPara
@@ -120,10 +126,24 @@ func (h *tHWP) paras(ps []tPara) []*node {
 			f()
 			tags = append(tags, [3]uint32{rangeDelete, uint32(from), uint32(len(u))})
 		}
-		for _, x := range p {
+		var emit func(x any)
+		emit = func(x any) {
 			switch x := x.(type) {
 			case string:
 				str(x)
+			case tTrack:
+				from := len(u)
+				for _, y := range x.items {
+					emit(y)
+				}
+				tag := [3]uint32{rangeDelete, uint32(from), uint32(len(u))}
+				if x.ins {
+					tag[0] = rangeInsert
+				}
+				if x.brk {
+					tag[2]++
+				}
+				tags = append(tags, tag)
 			case tDel:
 				deleted(func() { str(string(x)) })
 			case tMark:
@@ -154,6 +174,9 @@ func (h *tHWP) paras(ps []tPara) []*node {
 				}
 				ctrls = append(ctrls, &node{record: record{tag: tagCtrlHeader, data: data}, kids: kids})
 			}
+		}
+		for _, x := range p {
+			emit(x)
 		}
 		out = append(out, trackedPara(append(u, 13), tags, ctrls...))
 	}
@@ -227,10 +250,25 @@ func (h *tHWPX) paras(ps []tPara) string {
 	text := func(s string) string { return "<hp:t>" + s + "</hp:t>" }
 	for _, p := range ps {
 		b.WriteString("<hp:p><hp:run>")
-		for _, x := range p {
+		var emit func(x any)
+		emit = func(x any) {
 			switch x := x.(type) {
 			case string:
 				b.WriteString(text(x))
+			case tTrack:
+				*h++
+				id, kind, paraend := *h, "delete", 0
+				if x.ins {
+					kind = "insert"
+				}
+				if x.brk {
+					paraend = 1
+				}
+				fmt.Fprintf(&b, `<hp:%sBegin Id="%d" TcId="1"/>`, kind, id)
+				for _, y := range x.items {
+					emit(y)
+				}
+				fmt.Fprintf(&b, `<hp:%sEnd Id="%d" TcId="1" paraend="%d"/>`, kind, id, paraend)
 			case tDel:
 				b.WriteString(h.del(text(string(x))))
 			case tMark:
@@ -246,6 +284,9 @@ func (h *tHWPX) paras(ps []tPara) string {
 			case tObj:
 				b.WriteString(h.object(x))
 			}
+		}
+		for _, x := range p {
+			emit(x)
 		}
 		b.WriteString("</hp:run></hp:p>")
 	}
@@ -367,6 +408,53 @@ func TestProofMarksOutsideText(t *testing.T) {
 	}
 	if got, want := fromHWP.Summary.Memos, fromHWPX.Summary.Memos; len(got) != 2 || !reflect.DeepEqual(got, want) {
 		t.Errorf("memos %+v, want %+v", got, want)
+	}
+}
+
+// The text of a text box inside another is in lines of its own before the
+// line of the paragraph that holds it, the same from both formats and in every
+// view.
+func TestNestedBoxText(t *testing.T) {
+	box := func(ps ...tPara) tObj { return tObj{kind: "box", paras: ps} }
+	del := func(items ...any) tTrack { return tTrack{items: items} }
+	delBreak := func(items ...any) tTrack { return tTrack{items: items, brk: true} }
+	ins := func(items ...any) tTrack { return tTrack{ins: true, items: items} }
+	table := tObj{kind: "table", paras: []tPara{{"칸", box(tPara{"칸 상자"})}}}
+	for _, c := range []struct {
+		name                       string
+		box                        tObj
+		accepted, original, markup string // original and markup "" when the same as accepted
+	}{
+		{"not nested", box(tPara{"가"}, tPara{"나"}), "가\n나", "", ""},
+		{"in the middle", box(tPara{"앞", box(tPara{"속"}), "뒤"}), "속\n앞뒤", "", ""},
+		{"among paragraphs", box(tPara{"가"}, tPara{"나", box(tPara{"1"}, tPara{"2"}), "다", box(tPara{"3"}), "라"}, tPara{"마"}), "가\n1\n2\n3\n나다라\n마", "", ""},
+		{"three deep", box(tPara{"a", box(tPara{"b", box(tPara{"c"}), "b"}), "a"}), "c\nbb\naa", "", ""},
+		{"only an inner box", box(tPara{box(tPara{"속"})}), "속\n", "", ""},
+		{"empty inner box", box(tPara{"겉", box(tPara{})}), "\n겉", "", ""},
+		{"all empty", box(tPara{box(tPara{})}), "\n", "", ""},
+		{"table is left out", box(tPara{"겉", table, box(tPara{"속", table})}), "속\n겉", "", ""},
+		{"deleted text", box(tPara{"앞", box(tPara{"속", del("1")}), del("2"), "뒤"}), "속\n앞뒤", "속1\n앞2뒤", "속[-1-]\n앞[-2-]뒤"},
+		{"deleted inner box", box(tPara{"앞", del(box(tPara{"속"}, tPara{"둘"})), "뒤"}), "앞뒤", "속\n둘\n앞뒤", "[-속\n둘\n-]앞뒤"},
+		{"inserted inner box", box(tPara{"앞", ins(box(tPara{"속"})), "뒤"}), "속\n앞뒤", "앞뒤", "[+속\n+]앞뒤"},
+		{"break before a paragraph", box(tPara{"가", delBreak("나")}, tPara{"다", box(tPara{"속"})}), "가\n속\n다", "가나\n속\n다", "가[-나-]\n속\n다"},
+		{"deleted paragraph", box(tPara{delBreak("나")}, tPara{"다", box(tPara{"속"})}), "속\n다", "나\n속\n다", "[-나\n-]속\n다"},
+		{"break in the inner box", box(tPara{"겉", box(tPara{"가", delBreak("나")}, tPara{"다"})}), "가다\n겉", "가나\n다\n겉", "가[-나\n-]다\n겉"},
+	} {
+		want := map[model.View]string{model.ViewAccepted: c.accepted, model.ViewOriginal: c.original, model.ViewMarkup: c.markup}
+		doc := []tPara{{"본문", c.box}, {table}}
+		fromHWP, fromHWPX := new(tHWP).parse(doc), new(tHWPX).parse(t, doc)
+		fromHWP.Tracked = true
+		for _, v := range model.Views {
+			if want[v] == "" {
+				want[v] = c.accepted
+			}
+			for name, d := range map[string]*model.Document{"hwp": fromHWP, "hwpx": fromHWPX} {
+				b := d.InView(v).Blocks
+				if len(b) < 2 || b[0].Text != "본문" || b[1].Loc != "s0/p0#box" || b[1].Text != want[v] {
+					t.Errorf("%s: %s %s: %+v, want box %q", c.name, name, v, b, want[v])
+				}
+			}
+		}
 	}
 }
 

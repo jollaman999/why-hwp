@@ -39,10 +39,10 @@ var markParts = map[string]string{
 // of the text, and adds the proofreading marks in it. It leaves the state of
 // the tracked changes as it was. cells is as in flatten.
 func (w *walker) marks(at model.MarkPlace, cells func(xml.StartElement) (bool, error)) error {
-	track, params := w.track, w.params
-	w.params = nil
-	_, err := w.flatten(at, cells)
-	w.track, w.params = track, params
+	track, params, stored := w.track, w.params, w.stored
+	w.params, w.stored = nil, nil
+	err := w.flatten(at, cells, &model.Lines{})
+	w.track, w.params, w.stored = track, params, stored
 	return err
 }
 

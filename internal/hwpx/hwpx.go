@@ -459,7 +459,7 @@ func (w *walker) block(se xml.StartElement, loc string, kind model.Kind, prev *p
 	b.Break, b.Whole = pt.brk, pt.whole
 	*prev = prevPara{i, pt.delEnd, pt.cover}
 	if pt.box.Len() > 0 {
-		box := model.Block{Loc: loc + model.BoxSuffix, Kind: model.KindBox, Text: pt.box.Text(model.ViewAccepted)}
+		box := model.Block{Loc: loc + model.BoxSuffix, Kind: model.KindBox, Text: pt.box.Text(model.ViewAccepted), Stored: pt.stored}
 		if pt.box.Changed() {
 			box.Spans = pt.box
 		}
@@ -482,7 +482,8 @@ type walker struct {
 	cells int                // counter for unique placeholder locations
 	memos map[string]memoRef // by the id of the memo's fieldBegin
 
-	covered *int64 // see limits.Covered
+	covered *int64       // see limits.Covered
+	stored  *model.Spans // where text puts a copy of what it reads in a text box, see model.Block; nil elsewhere
 
 	track
 
@@ -509,7 +510,9 @@ type paraText struct {
 	box   model.Spans  // text of the text boxes anchored in it, one line per paragraph
 	brk   model.Change // change that covers the paragraph break
 	whole model.Change // change that covers the whole paragraph, break included
-	cover model.Change // change that covers all of its content
+	// stored is model.Block.Stored of the text boxes, nil when none is inside another.
+	stored model.Spans
+	cover  model.Change // change that covers all of its content
 
 	// delEnd tells that a deletion ends at the end of the paragraph and
 	// nothing in the paragraph says whether it takes the break.
@@ -591,7 +594,8 @@ func (w *walker) para(loc string) (paraText, error) {
 	w.brk, w.cover, w.delEnd, w.insEnd = 0, model.Inserted|model.Deleted, false, false
 	defer func() { w.brk, w.cover, w.delEnd, w.insEnd = saveBrk, saveCover, false, false }()
 
-	var sp, box model.Spans
+	var sp, box, stored model.Spans
+	nested := false
 	tables := 0
 	depth := 0
 	inRun := false
@@ -634,7 +638,8 @@ func (w *walker) para(loc string) (paraText, error) {
 					cover := w.cover
 					w.params = map[string]string{}
 					mark := len(w.doc.Summary.ProofMarks)
-					text, err := w.flatten(at.Enter(model.InMemo), nil)
+					var text model.Lines
+					err := w.flatten(at.Enter(model.InMemo), nil, &text)
 					params := w.params
 					w.params = nil
 					w.cover = cover
@@ -643,7 +648,7 @@ func (w *walker) para(loc string) (paraText, error) {
 					}
 					author, date := memoOrigin(params)
 					w.memos[attr(t, "id")] = memoRef{len(w.doc.Summary.Memos), mark, len(w.doc.Summary.ProofMarks)}
-					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
+					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
 					continue
 				}
 				if typ := ProofType(t); typ != "" {
@@ -676,16 +681,20 @@ func (w *walker) para(loc string) (paraText, error) {
 				continue
 			case "drawText":
 				c := w.change()
-				text, err := w.flatten(at.Box(), nil)
+				var text model.Lines
+				w.stored = &stored
+				err := w.flatten(at.Box(), nil, &text)
+				w.stored = nil
 				if err != nil {
 					return paraText{}, err
 				}
-				if text.Len() > 0 {
+				if text.Text.Len() > 0 {
 					if box.Len() > 0 {
 						box.Add("\n", c)
 					}
-					box.Append(text)
+					box.Append(text.Text)
 				}
+				nested = nested || text.Nested
 				continue
 			case "subList":
 				// Header, footer, footnote, endnote, hidden comment and
@@ -707,8 +716,11 @@ func (w *walker) para(loc string) (paraText, error) {
 			if depth == 0 {
 				w.proofEnd(proofs, "", sp)
 				brk := w.endBreak()
+				if !nested {
+					stored = nil
+				}
 				return paraText{
-					spans: sp, box: box, brk: brk, whole: w.cover & brk, cover: w.cover,
+					spans: sp, box: box, stored: stored, brk: brk, whole: w.cover & brk, cover: w.cover,
 					delEnd: w.delEnd && brk&model.Deleted == 0,
 				}, nil
 			}
@@ -736,6 +748,9 @@ func (w *walker) text(sps ...*model.Spans) error {
 		c := w.content()
 		for _, sp := range sps {
 			sp.Add(s, c)
+		}
+		if w.stored != nil {
+			*w.stored = append(*w.stored, model.Span{Text: s, Change: c})
 		}
 	}
 	for {
@@ -808,26 +823,18 @@ func memoOrigin(params map[string]string) (author, date string) {
 	return author, date
 }
 
-// flatten returns the text of every hp:t inside the current element, one
-// line per paragraph, ignoring tables, and adds the proofreading marks in the
-// element, those in tables too, as marks at the place at. When cells is not nil,
+// flatten adds the text of every hp:t inside the current element to out, one
+// line per paragraph, ignoring tables. The paragraphs of a text box in a
+// paragraph have lines of their own; those of a note or memo take the text
+// before them in the paragraph into their first line. It adds the proofreading
+// marks in the element, those in tables too, as marks at the place at. When cells is not nil,
 // tables are read as part of the element and it is called for each hp:tr and
 // hp:tc in them; it reports whether it read the element.
-func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool, error)) (model.Spans, error) {
+func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool, error), out *model.Lines) error {
 	saveBrk := w.brk
 	defer func() { w.brk, w.delEnd, w.insEnd = saveBrk, false, false }()
 	delEnd := false // see paraText, of the last paragraph
-	var out, line model.Spans
-	lines := 0
-	addLine := func(brk model.Change) {
-		if lines > 0 {
-			out.Add("\n", brk)
-		}
-		out.Append(line)
-		line = nil
-		lines++
-	}
-	var brk model.Change
+	var line model.Spans
 	depth := 0
 	inPara := 0
 	open := []ownText{{}} // the open paragraphs, after one for what is in none
@@ -836,33 +843,42 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 	for {
 		tok, err := w.dec.Token()
 		if err != nil {
-			return nil, unexpected(err)
+			return unexpected(err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
 			if w.marker(t) {
 				if err := w.dec.Skip(); err != nil {
-					return nil, err
+					return err
 				}
 				continue
 			}
 			switch t.Name.Local {
 			case "t":
 				if err := w.text(&line, &open[len(open)-1].sp); err != nil {
-					return nil, err
+					return err
 				}
 				continue
 			case "tbl":
 				if cells == nil {
 					if err := w.marks(at, nil); err != nil {
-						return nil, err
+						return err
 					}
 					continue
 				}
+			case "drawText":
+				brk := w.brk
+				w.brk = 0
+				err := out.Box(w.change(), func() error { return w.flatten(at.Box(), cells, out) })
+				if err != nil {
+					return err
+				}
+				w.brk, w.insOpen = brk, false
+				continue
 			case "tr", "tc":
 				if cells != nil {
 					if read, err := cells(t); err != nil {
-						return nil, err
+						return err
 					} else if read {
 						continue
 					}
@@ -872,7 +888,7 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 					p := &open[len(open)-1]
 					o, err := w.proofBegin(t, typ, at, p.sp.Len())
 					if err != nil {
-						return nil, err
+						return err
 					}
 					p.proofs = append(p.proofs, o)
 					continue
@@ -886,14 +902,14 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 				if w.params != nil && inPara == 0 {
 					s, err := w.charData()
 					if err != nil {
-						return nil, err
+						return err
 					}
 					w.params[attr(t, "name")] = s
 					continue
 				}
 			case "p":
 				if inPara == 0 && delEnd && isMerged(t) {
-					brk |= model.Deleted
+					out.Break(model.Deleted)
 				}
 				w.delEnd, w.insEnd = false, false
 				inPara++
@@ -913,9 +929,9 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 			if depth == 0 {
 				w.proofEnd(open[0].proofs, "", open[0].sp)
 				if line.Len() > 0 {
-					addLine(brk)
+					out.Add(line, 0)
 				}
-				return out, nil
+				return nil
 			}
 			depth--
 			if depth == part {
@@ -926,8 +942,9 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 				p := open[len(open)-1]
 				open = open[:len(open)-1]
 				w.proofEnd(p.proofs, "", p.sp)
-				addLine(brk)
-				brk = w.endBreak()
+				brk := w.endBreak()
+				out.Add(line, brk)
+				line = nil
 				delEnd = w.delEnd && brk&model.Deleted == 0
 				w.brk = 0
 			}
