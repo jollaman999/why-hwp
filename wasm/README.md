@@ -539,6 +539,27 @@ On Windows and with the Windows font folder only el-school.hwp changes: its
 7.21 pt, where Hancom Office's is 7.03 pt. The reference has another code
 point there, so the verdict does not count it either way.
 
+## Proofreading mark patch
+
+`patches/rhwp-zzz-proofmarks.patch` is the source part of rhwp pull request
+10665, which rhwp took in after v0.9.3; drop it when moving to a release that
+has it. Of the proofreading marks, v0.9.3 keeps only the delete and
+replace marks: attach, sign and line marks got field ID 0 in the HWP and were
+gone from the HWPX written back from it. The patch writes the IDs that the pull
+request found in files Hancom Office 2024 saved: `%unk` in the control header,
+and `%%*a`, `%sig` or `%%*L` in the text, chosen by the field command. It also
+keeps `zorder`. `TestProofMarksSurviveConversion` in `cmd/why-hwp` takes every kind of mark
+`apply` writes to HWP, back to HWPX and to HWP again.
+
+## Long document patch
+
+`patches/rhwp-zzzz-storedline.patch` keeps rhwp from walking back through the
+section for every paragraph that has no stored line. The result was not used
+for such a paragraph, and the time grew with the square of the paragraph
+count: a document of 40000 paragraphs took 32 s to convert to HWP in a native
+build and takes 6 s. The HWP, HWPX, text and PDF of the 18 documents
+are the same bytes with and without it.
+
 ## Page map patch
 
 `patches/rhwp-zzpagemap1.patch`, applied after every other patch, adds

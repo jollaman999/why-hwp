@@ -1,0 +1,15 @@
+--- a/src/renderer/typeset/paragraph/whole_fit.rs
++++ b/src/renderer/typeset/paragraph/whole_fit.rs
+@@ -277,0 +278,7 @@
++    // why-hwp: only a paragraph with a stored line can rewind. Without one both uses below
++    // are false, and looking for the preceding line would walk back to the last stored line
++    // for every paragraph, through the whole section when it has none.
++    let has_stored_line = para
++        .line_segs
++        .iter()
++        .any(|line| !super::super::is_synthetic_line_seg(line));
+@@ -279 +286,3 @@
+-        if preceding_stored_line_left_on_earlier_page(paragraphs, para_idx, page.current_items) {
++        if !has_stored_line {
++            None
++        } else if preceding_stored_line_left_on_earlier_page(paragraphs, para_idx, page.current_items) {

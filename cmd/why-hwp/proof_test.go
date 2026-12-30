@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// Marks added by apply are listed by info, and convert warns about the ones
-// the engine does not carry to HWP while it keeps the document.
+// Marks added by apply are listed by info, and convert warns only when the
+// engine did not carry one over.
 func TestProofMarkCommands(t *testing.T) {
 	engineEnv(t)
 	dir := t.TempDir()
@@ -46,6 +46,46 @@ func TestProofMarkCommands(t *testing.T) {
 	lost, _ := proofLoss(in, got)
 	if warned := strings.Contains(stderr, "proofreading marks were lost"); warned != (lost > 0) {
 		t.Errorf("%d marks lost, stderr %q", lost, stderr)
+	}
+}
+
+// Every kind of mark apply writes comes through HWP and back.
+func TestProofMarksSurviveConversion(t *testing.T) {
+	engineEnv(t)
+	dir := t.TempDir()
+	spec := filepath.Join(dir, "spec.json")
+	if err := os.WriteFile(spec, []byte(`{"ops":[
+		{"op":"proof_mark","loc":"s0/p2","mark":"space","find":"이 문서는"},
+		{"op":"proof_mark","loc":"s0/p2","mark":"insert","find":"시험용","text":"으로만"},
+		{"op":"proof_mark","loc":"s0/p2","mark":"join","find":"만든"},
+		{"op":"proof_mark","loc":"s0/p2","mark":"replace","find":"가짜","text":"모의"},
+		{"op":"proof_mark","loc":"s0/p2","mark":"delete","find":"실제"},
+		{"op":"proof_mark","loc":"s0/p2","mark":"punct","find":"없다","text":"!"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marked := filepath.Join(dir, "a.hwpx")
+	runOK(t, "apply", "-spec", spec, "-o", marked, "-no-track", "../../testdata/sample.hwpx")
+	marks := func(name string) string {
+		t.Helper()
+		stdout, _ := runOK(t, "info", name)
+		_, list, _ := strings.Cut(stdout, "proof marks ")
+		list, _, _ = strings.Cut(list, "track changes")
+		return list
+	}
+	want := marks(marked)
+	if !strings.HasPrefix(strings.TrimSpace(want), "6\n") {
+		t.Fatalf("marks of the input: %s", want)
+	}
+	from := marked
+	for _, name := range []string{"b.hwp", "c.hwpx", "d.hwp"} {
+		to := filepath.Join(dir, name)
+		if _, stderr := runOK(t, "convert", "-o", to, from); strings.Contains(stderr, "proofreading marks were lost") {
+			t.Errorf("%s: %s", name, stderr)
+		}
+		if got := marks(to); got != want {
+			t.Errorf("%s: marks %s\nwant %s", name, got, want)
+		}
+		from = to
 	}
 }
 
