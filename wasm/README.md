@@ -591,6 +591,15 @@ the color of the page where nothing else can be behind it: no picture on any
 page of the document and none in the headers and notes of the section.
 Elsewhere only its size is checked.
 
+`patches/rhwp-zzz-newnumber.patch` concerns HWP files that store a new number
+(`nwno`) with the character code of an automatic number. rhwp put a space in the
+text for both, but a new number shows nothing, so the paragraph got a space it
+does not have.
+
+`patches/rhwp-zzzzz-zgroupcaption.patch` concerns HWP groups whose caption
+holds a shape. The first shape in the caption was taken for the group, and the
+group lost its shapes with their text.
+
 ## Long document patch
 
 `patches/rhwp-zzzz-storedline.patch` keeps rhwp from walking back through the

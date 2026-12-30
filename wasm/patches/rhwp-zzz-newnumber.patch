@@ -1,0 +1,11 @@
+--- a/src/parser/body_text.rs
++++ b/src/parser/body_text.rs
+@@ -816 +816 @@
+-            // 자동번호(0x12) / 새번호(0x12): 텍스트에 공백 placeholder 추가
++            // 자동번호(0x12): 텍스트에 공백 placeholder 추가
+@@ -818 +818,4 @@
+-            if ch == 0x0012 {
++            // 새 번호(nwno)도 0x12 로 저장된 문서가 있는데 보이는 글자가 없다.
++            if ch == 0x0012
++                && data.get(pos + 2..pos + 6) != Some(&tags::CTRL_NEW_NUMBER.to_le_bytes()[..])
++            {

@@ -1,0 +1,90 @@
+# rhwp groups for why-hwp: read the shapes of an HWP group whose caption holds a shape.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzz-trackcomment.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# An HWP file has the caption of a group before the group. The search for the group's own
+# record took the first shape in the caption, so the group lost its children, text boxes
+# included, when the file was converted, drawn or edited.
+diff --git a/src/parser/control/shape.rs b/src/parser/control/shape.rs
+index 4d29c10..979f9d0 100644
+--- a/src/parser/control/shape.rs
++++ b/src/parser/control/shape.rs
+@@ -256 +256,3 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
+-        group.children = parse_container_children(child_records, 0);
++        // why-hwp: from its own SHAPE_COMPONENT. The caption before it can hold shapes too,
++        // and the first of those would be taken for the group, which lost its children.
++        group.children = parse_container_children(&child_records[shape_comp_idx.unwrap_or(0)..], 0);
+diff --git a/src/parser/control/tests.rs b/src/parser/control/tests.rs
+index 7642422..b53f456 100644
+--- a/src/parser/control/tests.rs
++++ b/src/parser/control/tests.rs
+@@ -723,0 +724,67 @@ fn dump_control_brief(ctrl: &Control, idx: usize, indent: usize) {
++
++// why-hwp: a group whose caption holds a text box. The records before the group's own
++// SHAPE_COMPONENT are the caption's; the children come after it.
++#[test]
++fn group_with_a_text_box_in_its_caption_keeps_its_children() {
++    use crate::model::shape::ShapeObject;
++    let component = |id: u32, level: u16| {
++        let mut data = id.to_le_bytes().to_vec();
++        data.extend(vec![0u8; 200]);
++        make_record(tags::HWPTAG_SHAPE_COMPONENT, level, data)
++    };
++    let list = |level: u16| make_record(tags::HWPTAG_LIST_HEADER, level, vec![0u8; 34]);
++    let para = |level: u16, text: &str| {
++        vec![
++            make_record(
++                tags::HWPTAG_PARA_HEADER,
++                level,
++                make_para_header_data(text.chars().count() as u32 + 1),
++            ),
++            make_record(tags::HWPTAG_PARA_TEXT, level + 1, make_para_text_data(text)),
++        ]
++    };
++    let rect = |level: u16| {
++        make_record(
++            tags::HWPTAG_SHAPE_COMPONENT_RECTANGLE,
++            level,
++            vec![0u8; 33],
++        )
++    };
++    let mut gso = tags::CTRL_GEN_SHAPE.to_le_bytes().to_vec();
++    gso.extend(vec![0u8; 60]);
++
++    // caption: one paragraph with a text box
++    let mut records = vec![list(2)];
++    records.extend(para(2, "cap"));
++    records.push(make_record(tags::HWPTAG_CTRL_HEADER, 3, gso));
++    records.push(component(tags::SHAPE_RECT_ID, 4));
++    records.push(list(5));
++    records.extend(para(5, "in the caption"));
++    records.push(rect(5));
++    // the group itself and its two text boxes
++    records.push(component(tags::SHAPE_CONTAINER_ID, 2));
++    for text in ["one", "two"] {
++        records.push(component(tags::SHAPE_RECT_ID, 3));
++        records.push(list(4));
++        records.extend(para(4, text));
++        records.push(rect(4));
++    }
++
++    let Control::Shape(shape) = shape::parse_gso_control(&[0u8; 60], &records) else {
++        panic!("not a shape");
++    };
++    let ShapeObject::Group(group) = *shape else {
++        panic!("not a group");
++    };
++    let texts: Vec<_> = group
++        .children
++        .iter()
++        .map(|child| {
++            child.drawing().unwrap().text_box.as_ref().unwrap().paragraphs[0]
++                .text
++                .clone()
++        })
++        .collect();
++    assert_eq!(texts, ["one", "two"]);
++    assert_eq!(group.caption.unwrap().paragraphs[0].text, "cap");
++}
