@@ -1055,12 +1055,34 @@ const (
 	orderInside = 2
 )
 
+// addAfterDeleted moves the paragraphs added right before p behind it when p
+// is the last of its list and a tracked change deletes it. That deletion takes
+// the break of the paragraph before, which would otherwise join it with the
+// first of the new ones.
+func (p *para) addAfterDeleted() {
+	if p.edit == nil || p.edit.owner != "delete" || !isLast(p) {
+		return
+	}
+	prev := prevSibling(p)
+	if prev == nil || prev.edit.owner == "delete" {
+		return
+	}
+	added := append(prev.edit.after, p.edit.before...)
+	p.edit.after = append(added, p.edit.after...)
+	prev.edit.after, p.edit.before = nil, nil
+}
+
 // render applies the section's edits and returns the new bytes, or nil
 // when nothing in the section changed.
 func (ed *editor) render(s *section) ([]byte, error) {
 	var ps []patch
 	add := func(pos, end, order int, data string) {
 		ps = append(ps, patch{pos: pos, end: end, order: order, seq: len(ps), data: data})
+	}
+	if ed.opt.Track {
+		for _, p := range s.paras {
+			p.addAfterDeleted()
+		}
 	}
 	for _, p := range s.paras {
 		e := p.edit

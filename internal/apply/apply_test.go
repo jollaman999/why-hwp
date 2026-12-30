@@ -923,6 +923,54 @@ func TestReaderLocsAreApplyLocs(t *testing.T) {
 	}
 }
 
+// Paragraphs added before a deleted last paragraph stay paragraphs of their
+// own, in the section and in a cell.
+func TestInsertBeforeDeletedLast(t *testing.T) {
+	abc := xp(xt("A")) + xp(xt("B")) + xp(xt("C"))
+	src := withParas(t, xp(xtable(abc)), abc)
+	n := func(s string) []NewPara { return []NewPara{{Text: s}} }
+	list := func(data []byte, v model.View, prefix string) string {
+		var out []string
+		for _, b := range parse(t, data).InView(v).Blocks {
+			if strings.HasPrefix(b.Loc, prefix) && b.Loc != "s0/p10" {
+				out = append(out, b.Text)
+			}
+		}
+		return strings.Join(out, "|")
+	}
+	for _, at := range []struct{ b, c, prefix, first string }{ // first: what else the prefix matches
+		{"s0/p10/t0/r0/c0/p1", "s0/p10/t0/r0/c0/p2", "s0/p10/t0/r0/c0/p", ""},
+		{"s0/p12", "s0/p13", "s0/p1", "1. 개요|A|B|C|"},
+	} {
+		for _, c := range []struct {
+			ops  []Op
+			want string
+		}{
+			{[]Op{{Op: "insert_after", Loc: at.b, Paras: n("N")}, {Op: "delete", Loc: at.c}}, "A|B|N"},
+			{[]Op{{Op: "delete", Loc: at.c}, {Op: "insert_before", Loc: at.c, Paras: n("N")}}, "A|B|N"},
+			{[]Op{
+				{Op: "insert_after", Loc: at.c, Paras: n("3")},
+				{Op: "insert_before", Loc: at.c, Paras: n("2")},
+				{Op: "delete", Loc: at.c},
+				{Op: "insert_after", Loc: at.b, Paras: n("1")},
+			}, "A|B|1|2|3"},
+		} {
+			for _, track := range []bool{false, true} {
+				res := applyOps(t, src, track, c.ops...)
+				if got := list(res.Data, model.ViewAccepted, at.prefix); got != at.first+c.want {
+					t.Errorf("track=%v %s: %s, want %s", track, at.c, got, at.first+c.want)
+				}
+				if track {
+					if got := list(res.Data, model.ViewOriginal, at.prefix); got != at.first+"A|B|C" {
+						t.Errorf("%s: original view %s", at.c, got)
+					}
+					sameTexts(t, "rejected", rejected(t, res.Data), texts(t, src))
+				}
+			}
+		}
+	}
+}
+
 // charShapeDoc gives s0/p1 ("1. 개요") character shape 6.
 func charShapeDoc(t *testing.T) []byte {
 	t.Helper()

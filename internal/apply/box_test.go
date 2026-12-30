@@ -115,6 +115,11 @@ func TestTextBoxOps(t *testing.T) {
 		{"insert_before", []Op{{Op: "insert_before", Loc: box + "/p0", Paras: para("ㄱ")}}, box, "ㄱ\n가 첫째\n나 둘째\n다 셋째"},
 		{"delete first", []Op{{Op: "delete", Loc: box + "/p0"}}, box, "나 둘째\n다 셋째"},
 		{"delete last", []Op{{Op: "delete", Loc: box + "/p2"}}, box, "가 첫째\n나 둘째"},
+		{"insert_after and delete last", []Op{
+			{Op: "insert_after", Loc: box + "/p1", Paras: para("ㄱ", "ㄴ")},
+			{Op: "delete", Loc: box + "/p2"},
+			{Op: "insert_after", Loc: box + "/p2", Paras: para("ㄷ")},
+		}, box, "가 첫째\n나 둘째\nㄱ\nㄴ\nㄷ"},
 		{"several", []Op{
 			{Op: "delete", Loc: box + "/p1"},
 			{Op: "insert_before", Loc: box + "/p1", Paras: para("ㄱ")},
