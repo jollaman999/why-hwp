@@ -463,3 +463,33 @@ func TestTextBoxDepth(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+// Both spellings of the hyphen element are found as "-", and one that is not
+// replaced keeps its spelling.
+func TestHyphen(t *testing.T) {
+	src := withParas(t,
+		xp(xt("가<hp:hypen/>나 다<hp:hyphen/>라 마<hp:hypen/>바")),
+		xp(xbox(xp(xt("<hp:hypen/>"))), xt("닻")),
+		xp(xmemo("71", "사<hp:hypen/>아", "자리")),
+	)
+	before := texts(t, src)
+	if before["s0/p10"] != "가-나 다-라 마-바" || before["s0/p11#box"] != "-" {
+		t.Fatalf("input: %q", before)
+	}
+	for _, track := range []bool{false, true} {
+		res := applyOps(t, src, track,
+			Op{Op: "replace", Loc: "s0/p10", Find: "가-나", With: str("새")},
+			Op{Op: "set_text", Loc: "s0/p11#box/p0", Text: str("글")},
+			Op{Op: "delete_memo", Loc: "s0/p12", Find: "사-아"})
+		got := texts(t, res.Data)
+		if got["s0/p10"] != "새 다-라 마-바" || got["s0/p11#box"] != "글" || res.Memos != 1 {
+			t.Errorf("track=%v: %q, %q, %d memos deleted", track, got["s0/p10"], got["s0/p11#box"], res.Memos)
+		}
+		if sec := part(t, res.Data, "Contents/section0.xml"); !strings.Contains(sec, " 다<hp:hyphen/>라 마<hp:hypen/>바") {
+			t.Errorf("track=%v: the other hyphens changed", track)
+		}
+		if track {
+			sameTexts(t, "rejected", rejected(t, res.Data), before)
+		}
+	}
+}

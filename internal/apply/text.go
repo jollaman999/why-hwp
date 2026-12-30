@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jollaman999/why-hwp/internal/hwpx"
 )
 
 // atom is one piece of the content of an hp:t: a character (plain,
@@ -52,14 +54,10 @@ func parseT(raw string) ([]atom, error) {
 			switch local {
 			case "insertBegin", "insertEnd", "deleteBegin", "deleteEnd":
 				a.kind = atomMarker
-			case "tab":
-				a.kind, a.ch = atomChar, '\t'
-			case "lineBreak":
-				a.kind, a.ch = atomChar, '\n'
-			case "nbSpace", "fwSpace":
-				a.kind, a.ch = atomChar, ' '
-			case "hyphen":
-				a.kind, a.ch = atomChar, '-'
+			default:
+				if s := hwpx.CharText(local); s != "" {
+					a.kind, a.ch = atomChar, rune(s[0])
+				}
 			}
 			out = append(out, a)
 			i += n

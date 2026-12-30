@@ -336,10 +336,7 @@ func (ix *indexer) text() (bool, error) {
 		case xml.CharData:
 			has = has || len(t) > 0
 		case xml.StartElement:
-			switch t.Name.Local {
-			case "tab", "lineBreak", "nbSpace", "fwSpace", "hyphen":
-				has = true
-			}
+			has = has || hwpx.CharText(t.Name.Local) != ""
 			if err := ix.dec.Skip(); err != nil {
 				return false, err
 			}
@@ -463,17 +460,10 @@ func (ix *indexer) memoText() (string, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
-			switch t.Name.Local {
-			case "t":
+			if t.Name.Local == "t" {
 				inT++
-			case "tab":
-				if inT > 0 {
-					b.WriteByte('\t')
-				}
-			case "lineBreak":
-				if inT > 0 {
-					b.WriteByte('\n')
-				}
+			} else if inT > 0 {
+				b.WriteString(hwpx.CharText(t.Name.Local))
 			}
 		case xml.CharData:
 			if inT > 0 {

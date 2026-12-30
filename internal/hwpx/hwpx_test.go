@@ -594,3 +594,21 @@ func TestTooManyParagraphs(t *testing.T) {
 		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
 }
+
+// The hyphen element is read in both spellings.
+func TestHyphen(t *testing.T) {
+	ns := `xmlns:hs="s" xmlns:hp="p"`
+	sec := `<hs:sec ` + ns + `><hp:p><hp:run><hp:t>가<hp:hypen/>나<hp:hyphen/>다-라</hp:t>` +
+		`<hp:rect><hp:drawText><hp:subList><hp:p><hp:run><hp:t><hp:hypen/></hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect></hp:run></hp:p></hs:sec>`
+	d, err := Parse(buildHWPX(t, map[string]string{
+		"Contents/content.hpf": `<opf:package xmlns:opf="o"><opf:manifest><opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/></opf:manifest>` +
+			`<opf:spine><opf:itemref idref="section0"/></opf:spine></opf:package>`,
+		"Contents/section0.xml": sec,
+	}, []string{"Contents/content.hpf", "Contents/section0.xml"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Blocks) != 2 || d.Blocks[0].Text != "가-나-다-라" || d.Blocks[1].Text != "-" {
+		t.Errorf("blocks %+v", d.Blocks)
+	}
+}

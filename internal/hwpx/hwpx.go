@@ -746,6 +746,23 @@ func (w *walker) runChild(local string) {
 	}
 }
 
+// CharText returns the text of an element in an hp:t that stands for a
+// character, by its local name, or "" for any other. The hyphen comes in two
+// spellings, hp:hypen and hp:hyphen, and the engine reads both too.
+func CharText(local string) string {
+	switch local {
+	case "tab":
+		return "\t"
+	case "lineBreak":
+		return "\n"
+	case "nbSpace", "fwSpace":
+		return " "
+	case "hypen", "hyphen":
+		return "-"
+	}
+	return ""
+}
+
 // text appends the content of one hp:t to each of sps.
 func (w *walker) text(sps ...*model.Spans) error {
 	add := func(s string) {
@@ -769,15 +786,8 @@ func (w *walker) text(sps ...*model.Spans) error {
 			}
 		case xml.StartElement:
 			if !w.marker(t) {
-				switch t.Name.Local {
-				case "tab":
-					add("\t")
-				case "lineBreak":
-					add("\n")
-				case "nbSpace", "fwSpace":
-					add(" ")
-				case "hyphen":
-					add("-")
+				if s := CharText(t.Name.Local); s != "" {
+					add(s)
 				}
 			}
 			if err := w.dec.Skip(); err != nil {
