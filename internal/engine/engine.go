@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -382,6 +383,10 @@ func removeStaleTemp(dir string, now time.Time) {
 // directory, so an entry compiled with other options would stay behind.
 const runtimeOptions = "close-on-context-done=false"
 
+// maxCompileWorkers bounds the threads that compile the engine. Each holds
+// what it compiles in memory: eight take about 0.9 GB together, one 0.4 GB.
+const maxCompileWorkers = 8
+
 // newEngine compiles wasm once. cacheDir "" disables the compilation cache.
 //
 // WithCloseOnContextDone is left off: with it, wazero v1.12.0 compiles a
@@ -401,7 +406,7 @@ func newEngine(ctx context.Context, wasm []byte, cacheDir string) (*engine, erro
 		rt.Close(ctx)
 		return nil, fmt.Errorf("engine: wasi: %w", err)
 	}
-	mod, err := rt.CompileModule(ctx, wasm)
+	mod, err := rt.CompileModule(experimental.WithCompilationWorkers(ctx, min(runtime.GOMAXPROCS(0), maxCompileWorkers)), wasm)
 	if err != nil {
 		rt.Close(ctx)
 		return nil, fmt.Errorf("engine: compile: %w", err)

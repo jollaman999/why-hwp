@@ -100,7 +100,7 @@ func runSVG2PNG(args []string, stdout, stderr io.Writer) int {
 		Trim:   *trim,
 	})
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
-		fmt.Fprintf(stderr, "why-hwp svg2png: rendering did not finish within %s (raise -timeout)\n", *timeout)
+		fmt.Fprintf(stderr, "why-hwp svg2png: %v\n", timeoutError(ctx, err, *timeout))
 		return 1
 	}
 	if err != nil {

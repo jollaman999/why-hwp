@@ -104,7 +104,7 @@ func runRender(args []string, stdout, stderr io.Writer) int {
 	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = fmt.Errorf("rendering did not finish within %s (raise -timeout)", *timeout)
+			err = timeoutError(ctx, err, *timeout)
 		}
 		fmt.Fprintf(stderr, "why-hwp render: %s: %v\n", in, err)
 		return 1
