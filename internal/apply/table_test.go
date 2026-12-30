@@ -159,6 +159,137 @@ func TestInsertRowMerged(t *testing.T) {
 	}
 }
 
+// checkGrid checks that the first table of the section is whole: rowCnt is
+// the number of hp:tr, each cell is in the hp:tr its address names and every
+// slot of the grid belongs to one cell. It returns the height of the table.
+func checkGrid(t *testing.T, name string, data []byte, cols int) int {
+	t.Helper()
+	raw := part(t, data, "Contents/section0.xml")
+	s, err := indexSection(0, "Contents/section0.xml", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb := s.tblSeq[0]
+	if got := tagAttr(raw[tb.start:tb.tagEnd], "rowCnt"); got != strconv.Itoa(len(tb.rowEnd)) {
+		t.Errorf("%s: rowCnt %s, %d rows", name, got, len(tb.rowEnd))
+	}
+	slots := map[[2]int]int{}
+	for _, c := range tb.cells {
+		if tr := sort.Search(len(tb.rowEnd), func(i int) bool { return c.start < tb.rowEnd[i] }); tr != c.row {
+			t.Errorf("%s: cell r%d/c%d is in hp:tr %d", name, c.row, c.col, tr)
+		}
+		for r := c.row; r < c.row+c.rowSpan; r++ {
+			for k := c.col; k < c.col+c.colSpan; k++ {
+				slots[[2]int{r, k}]++
+			}
+		}
+	}
+	for r := range len(tb.rowEnd) {
+		for k := range cols {
+			if n := slots[[2]int{r, k}]; n != 1 {
+				t.Errorf("%s: slot r%d/c%d has %d cells", name, r, k, n)
+			}
+		}
+	}
+	if len(slots) != cols*len(tb.rowEnd) {
+		t.Errorf("%s: %d slots for %dx%d", name, len(slots), len(tb.rowEnd), cols)
+	}
+	h, err := strconv.Atoi(tagAttr(raw[tb.sz[0]:tb.sz[1]], "height"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// Rows above a row copy the cells that start there; the first row of the
+// table can have rows above it too.
+func TestInsertRowAbove(t *testing.T) {
+	src := readSample(t)
+	height := checkGrid(t, "input", src, 3)
+	column := func(data []byte) string {
+		got := texts(t, data)
+		var out []string
+		for r := range tableRows(t, data, "s0/p4/t0") {
+			out = append(out, got[fmt.Sprintf("s0/p4/t0/r%d/c0", r)])
+		}
+		return strings.Join(out, "|")
+	}
+	row := func(where string, r int, text string) Op {
+		return Op{Op: "insert_row", Loc: fmt.Sprintf("s0/p4/t0/r%d", r), Where: where, Rows: [][]string{{text, "", ""}}}
+	}
+	for _, c := range []struct {
+		ops  []Op
+		want string
+	}{
+		{[]Op{row("above", 0, "ㄱ")}, "ㄱ|항목|요구사항 정리|시제품 개발"},
+		{[]Op{row("above", 1, "ㄱ")}, "항목|ㄱ|요구사항 정리|시제품 개발"},
+		{[]Op{row("below", 1, "ㄱ")}, "항목|요구사항 정리|ㄱ|시제품 개발"},
+		{[]Op{row("", 1, "ㄱ")}, "항목|요구사항 정리|ㄱ|시제품 개발"},
+		{[]Op{row("above", 1, "ㄱ"), row("above", 1, "ㄴ")}, "항목|ㄱ|ㄴ|요구사항 정리|시제품 개발"},
+		// Between two rows, those below the upper one come first.
+		{[]Op{row("above", 1, "ㄴ"), row("below", 0, "ㄱ")}, "항목|ㄱ|ㄴ|요구사항 정리|시제품 개발"},
+		{[]Op{row("below", 2, "ㅁ"), row("above", 2, "ㄹ"), row("above", 0, "ㄱ"), row("below", 0, "ㄴ"), row("above", 1, "ㄷ")},
+			"ㄱ|항목|ㄴ|ㄷ|요구사항 정리|ㄹ|시제품 개발|ㅁ"},
+	} {
+		for _, track := range []bool{false, true} {
+			res := applyOps(t, src, track, c.ops...)
+			if got := column(res.Data); got != c.want {
+				t.Errorf("track=%v %+v: %s, want %s", track, c.ops, got, c.want)
+			}
+			// Every cell of the sample is 282 high.
+			if got, want := checkGrid(t, c.want, res.Data, 3), height+282*len(c.ops); res.Rows != len(c.ops) || got != want {
+				t.Errorf("%s: %d rows added, table height %d, want %d", c.want, res.Rows, got, want)
+			}
+			if track && strings.ContainsAny(strings.Join(mapValues(rejected(t, res.Data)), ""), "ㄱㄴㄷㄹㅁ") {
+				t.Errorf("%s: rejecting leaves the new texts", c.want)
+			}
+		}
+	}
+}
+
+func mapValues(m map[string]string) (out []string) {
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
+
+// In the document whose r1/c0 spans r1 and r2: above r2 the merged cell
+// grows, above r1 it moves down.
+func TestInsertRowAboveMerged(t *testing.T) {
+	src := mergedDoc(t)
+	above := func(r int, texts ...string) Op {
+		return Op{Op: "insert_row", Loc: fmt.Sprintf("s0/p4/t0/r%d", r), Where: "above", Rows: [][]string{texts}}
+	}
+	for _, c := range []struct {
+		name string
+		ops  []Op
+		want string
+	}{
+		{"above r2", []Op{above(2, "x", "y")}, "r0c0 span=1 r0c1 span=1 r0c2 span=1 r1c0 span=3 r1c1 span=1 r1c2 span=1 r2c1 span=1 r2c2 span=1 r3c1 span=1 r3c2 span=1"},
+		{"above r1", []Op{above(1, "x", "y", "z")}, "r0c0 span=1 r0c1 span=1 r0c2 span=1 r1c0 span=1 r1c1 span=1 r1c2 span=1 r2c0 span=2 r2c1 span=1 r2c2 span=1 r3c1 span=1 r3c2 span=1"},
+		{"mixed", []Op{
+			above(2, "x", "y"),
+			{Op: "insert_row", Loc: "s0/p4/t0/r1", Count: 1},
+			above(1, "x", "y", "z"),
+			{Op: "insert_row", Loc: "s0/p4/t0/r2", Count: 1, Where: "below"},
+		}, "r0c0 span=1 r0c1 span=1 r0c2 span=1 r1c0 span=1 r1c1 span=1 r1c2 span=1 r2c0 span=4 r2c1 span=1 r2c2 span=1 r3c1 span=1 r3c2 span=1 r4c1 span=1 r4c2 span=1 r5c1 span=1 r5c2 span=1 r6c0 span=1 r6c1 span=1 r6c2 span=1"},
+	} {
+		res := applyOps(t, src, true, c.ops...)
+		if got := strings.Join(cellTags(t, res.Data), " "); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+		checkGrid(t, c.name, res.Data, 3)
+	}
+	if err := runErr(t, src, true, above(2, "x", "y", "z")); !strings.Contains(err.Error(), "a new row above s0/p4/t0/r2 has 2 cells (c1 c2)") {
+		t.Errorf("wrong count: %v", err)
+	}
+	all := withParas(t, xp(`<hp:tbl rowCnt="2" colCnt="1"><hp:tr><hp:tc>`+xlist(xp(xt("a")))+`<hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="2"/></hp:tc></hp:tr><hp:tr></hp:tr></hp:tbl>`))
+	if err := runErr(t, all, true, Op{Op: "insert_row", Loc: "s0/p10/t0/r1", Where: "above", Count: 1}); !strings.Contains(err.Error(), "every cell of the row starts further up") {
+		t.Errorf("row without a cell of its own: %v", err)
+	}
+}
+
 // A table inside a cell is addressed by its own loc.
 func TestInsertRowNested(t *testing.T) {
 	res := applyOps(t, nestedDoc(t), true, Op{Op: "insert_row", Loc: "s0/p4/t0/r0/c0/p1/t0/r0", Rows: [][]string{{"아래 왼쪽", "아래 오른쪽"}}})
@@ -207,6 +338,9 @@ func TestParseSpecInsertRow(t *testing.T) {
 		{`{"ops":[{"op":"insert_row","loc":"s0/p4/t0/r1","count":-1}]}`, "1 to 1000"},
 		{`{"ops":[{"op":"insert_row","loc":"s0/p4/t0/r1","rows":[["a\u0001"]]}]}`, "control character"},
 		{`{"ops":[{"op":"set_text","loc":"s0/p1","text":"x","count":1}]}`, "only for insert_row"},
+		{`{"ops":[{"op":"insert_row","loc":"s0/p4/t0/r1","count":1,"where":"up"}]}`, `where must be above or below, not "up"`},
+		{`{"ops":[{"op":"insert_row","loc":"s0/p4/t0/r1","count":1,"where":"Above"}]}`, "where must be above or below"},
+		{`{"ops":[{"op":"insert_after","loc":"s0/p1","paras":[{"text":"x"}],"where":"above"}]}`, "where is only for insert_row"},
 	} {
 		_, err := ParseSpec(strings.NewReader(c.in))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

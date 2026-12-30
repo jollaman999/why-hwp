@@ -44,8 +44,10 @@ type Spec struct {
 //	image          after|loc, src, width_mm, like
 //	                                    add a PNG as an inline picture, in a new
 //	                                    paragraph after 'after' or at the end of 'loc'
-//	insert_row     loc, count|rows      add table rows after the row at loc
-//	                                    (.../t0/r1): count empty rows, or one
+//	insert_row     loc, count|rows, where
+//	                                    add table rows below the row at loc
+//	                                    (.../t0/r1), or above it with where
+//	                                    "above": count empty rows, or one
 //	                                    row per entry of rows, each a list of
 //	                                    the texts of its new cells
 //	proof_mark     loc, mark, find, text, all
@@ -76,8 +78,15 @@ type Op struct {
 	WidthMM   float64    `json:"width_mm,omitempty"`
 	Count     int        `json:"count,omitempty"`
 	Rows      [][]string `json:"rows,omitempty"`
+	Where     string     `json:"where,omitempty"`
 	Mark      string     `json:"mark,omitempty"`
 }
+
+// Values of where, the side of the row insert_row adds to.
+const (
+	whereAbove = "above"
+	whereBelow = "below" // the default
+)
 
 // maxRows caps the rows one insert_row adds, so a typo in count does not
 // build a huge document.
@@ -182,6 +191,8 @@ func (o *Op) check() error {
 			err = fmt.Errorf("count or rows is required")
 		case o.Count < 0 || o.Count > maxRows || len(o.Rows) > maxRows:
 			err = fmt.Errorf("an insert_row adds 1 to %d rows", maxRows)
+		case o.Where != "" && o.Where != whereAbove && o.Where != whereBelow:
+			err = fmt.Errorf("where must be above or below, not %q", o.Where)
 		}
 		for _, r := range o.Rows {
 			for _, s := range r {
@@ -199,6 +210,9 @@ func (o *Op) check() error {
 	}
 	if err == nil && o.Op != "insert_row" && (o.Count != 0 || o.Rows != nil) {
 		err = fmt.Errorf("count and rows are only for insert_row")
+	}
+	if err == nil && o.Op != "insert_row" && o.Where != "" {
+		err = fmt.Errorf("where is only for insert_row")
 	}
 	if err == nil && o.Op != "add_memo" && o.ReplyTo != "" {
 		err = fmt.Errorf("reply_to is only for add_memo")

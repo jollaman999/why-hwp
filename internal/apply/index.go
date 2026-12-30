@@ -48,14 +48,15 @@ func newScope() *scope {
 }
 
 // table is one hp:tbl with the byte offsets insert_row patches: its start
-// tag (rowCnt), its hp:sz (height), the end of each hp:tr and the parts of
-// each hp:tc.
+// tag (rowCnt), its hp:sz (height), the start of the first hp:tr, the end of
+// each hp:tr and the parts of each hp:tc.
 type table struct {
 	loc    string
 	anchor *para // the paragraph that holds the table
 	start  int   // '<' of the hp:tbl start tag
 	tagEnd int   // just after the start tag
 	sz     [2]int
+	top    int   // '<' of the first hp:tr
 	rowEnd []int // just after each </hp:tr>, in document order
 	cells  []*tcell
 }
@@ -762,6 +763,9 @@ func (ix *indexer) table(tb *table) error {
 				}
 				continue
 			case "tr":
+				if depth == 0 && len(tb.rowEnd) == 0 {
+					tb.top = before
+				}
 				row++
 				col = 0
 			case "tc":
