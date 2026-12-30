@@ -499,7 +499,16 @@ func TestInsertedBreak(t *testing.T) {
 	del := func(s string) string {
 		return `<hp:deleteBegin Id="2" TcId="2"/>` + s + `<hp:deleteEnd Id="2" TcId="2"/>`
 	}
-	para := func(runs string) string { return `<hp:p merged="0"><hp:run>` + runs + `</hp:run></hp:p>` }
+	ins := func(s string) string {
+		return `<hp:insertBegin Id="1" TcId="1"/>` + s + `<hp:insertEnd Id="1" TcId="1" paraend="0"/>`
+	}
+	para := func(runs string) string {
+		return `<hp:p merged="0"><hp:run>` + runs + `</hp:run><hp:linesegarray><hp:lineseg/></hp:linesegarray></hp:p>`
+	}
+	note := `<hp:ctrl><hp:footNote><hp:subList>` + para(ht("각주")) + `</hp:subList></hp:footNote></hp:ctrl>`
+	box := func(paras string) string {
+		return `<hp:rect><hp:drawText><hp:subList>` + paras + `</hp:subList></hp:drawText></hp:rect>`
+	}
 	for _, c := range []struct {
 		name, first string
 		want        []string
@@ -508,6 +517,11 @@ func TestInsertedBreak(t *testing.T) {
 		{"in a deletion", ht(del(`A` + brk)), []string{"s0/p0 APEC"}},
 		{"text after it", ht(brk + `A`), []string{"s0/p0 A", "s0/p1 PEC"}},
 		{"not empty", ht(`A<hp:insertBegin Id="1" TcId="1"/>B<hp:insertEnd Id="1" TcId="1" paraend="0"/>`), []string{"s0/p0 A", "s0/p1 PEC"}},
+		{"only a note", ht("A") + ins(note), []string{"s0/p0 A", "s0/p1 PEC"}},
+		{"note after it", ht(`A`+brk) + note, []string{"s0/p0 A", "s0/p1 PEC"}},
+		{"only an object, in a text box", box(para(ht("A")+ins(`<hp:equation/>`)) + para(ht("B"))), []string{"s0/p0 ", "s0/p0#box A\nB", "s0/p1 PEC"}},
+		{"only a note, in a text box", box(para(ht("A")+ins(note)) + para(ht("B"))), []string{"s0/p0 ", "s0/p0#box A\nB", "s0/p1 PEC"}},
+		{"in a text box", box(para(ht(`A`+brk)) + para(ht("B"))), []string{"s0/p0 ", "s0/p0#box AB", "s0/p1 PEC"}},
 	} {
 		body := para(c.first) + para(ht("PEC"))
 		zr := buildHWPX(t, map[string]string{"Contents/section0.xml": `<hs:sec ` + ns + `>` + body + `</hs:sec>`}, []string{"Contents/section0.xml"})

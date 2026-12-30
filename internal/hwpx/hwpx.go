@@ -618,8 +618,8 @@ func (w *walker) para(loc string) (paraText, error) {
 			if depth == 0 {
 				inRun = t.Name.Local == "run"
 			}
-			if depth == 1 && inRun && isObject(t.Name.Local) {
-				w.content()
+			if depth == 1 && inRun {
+				w.runChild(t.Name.Local)
 			}
 			switch t.Name.Local {
 			case "t":
@@ -732,14 +732,18 @@ func (w *walker) para(loc string) (paraText, error) {
 	}
 }
 
-// isObject reports whether a run child is content (text, a table, a
-// picture, a shape) rather than a control or settings element.
-func isObject(local string) bool {
+// runChild notes a child of an hp:run other than its text: a table, picture
+// or shape is content, and a control (a note, header or field) is not but
+// still keeps a change before or around it from being one at the end of the
+// paragraph.
+func (w *walker) runChild(local string) {
 	switch local {
-	case "t", "ctrl", "secPr":
-		return false
+	case "t", "secPr":
+	case "ctrl":
+		w.delEnd, w.insOpen, w.insEnd = false, false, false
+	default:
+		w.content()
 	}
-	return true
 }
 
 // text appends the content of one hp:t to each of sps.
@@ -837,6 +841,7 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 	var line model.Spans
 	depth := 0
 	inPara := 0
+	inRun := -1           // depth of the children of the open hp:run, -1 when none is
 	open := []ownText{{}} // the open paragraphs, after one for what is in none
 	outer := at
 	part := -1 // depth of the open element that at is the place of, -1 when at is outer
@@ -852,6 +857,11 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 					return err
 				}
 				continue
+			}
+			if t.Name.Local == "run" {
+				inRun = depth + 1
+			} else if depth == inRun {
+				w.runChild(t.Name.Local)
 			}
 			switch t.Name.Local {
 			case "t":
@@ -934,6 +944,9 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 				return nil
 			}
 			depth--
+			if depth < inRun {
+				inRun = -1
+			}
 			if depth == part {
 				at, part = outer, -1
 			}
