@@ -1,0 +1,34 @@
+# rhwp hidden comments for why-hwp: read an HWPX hidden comment where it stands.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzz-trackbreak.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# A control takes 8 units in the text of an HWP paragraph. The hidden comment was the one
+# hp:ctrl element read without them. An HWP save put it after the text or in the place of
+# the next control, which moved in turn, and the change ranges stayed: a deletion could end
+# up without the text box or the paragraph break it covers.
+diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
+index 0faac4b..2c59417 100644
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -5689,0 +5690,4 @@ fn parse_ctrl(
++                        // why-hwp: 8 units in HWP5 PARA_TEXT, as a bookmark. Without the
++                        // mark an HWP save moves the control and those after it, but not
++                        // the change ranges that cover them.
++                        text_parts.push("\u{0002}".to_string());
+@@ -8516,0 +8521,14 @@ mod tests {
++    // why-hwp: a hidden comment takes 8 units where it stands, so the change after it keeps
++    // its characters and an HWP save writes the control in its place.
++    #[test]
++    fn hidden_comment_takes_its_place_in_the_text() {
++        let xml = r#"<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"><hp:p><hp:run><hp:t>a</hp:t><hp:ctrl><hp:hiddenComment><hp:subList><hp:p><hp:run><hp:t>note</hp:t></hp:run></hp:p></hp:subList></hp:hiddenComment></hp:ctrl><hp:t>b<hp:deleteBegin Id="1" TcId="1"/>c<hp:deleteEnd Id="1" TcId="1" paraend="0"/>d</hp:t></hp:run></hp:p></hs:sec>"#;
++        let section = parse_hwpx_section(xml).unwrap();
++        let para = &section.paragraphs[0];
++        assert_eq!(para.text, "abcd");
++        assert_eq!(para.char_offsets, vec![0, 9, 10, 11]);
++        assert_eq!(para.char_count, 13);
++        assert_eq!((para.range_tags[0].start, para.range_tags[0].end), (10, 11));
++        assert!(matches!(para.controls[..], [Control::HiddenComment(_)]));
++    }
++

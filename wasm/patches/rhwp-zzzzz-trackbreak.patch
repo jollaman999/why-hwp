@@ -1,0 +1,210 @@
+# rhwp change tracking for why-hwp: keep the changes of a paragraph break that is one of
+# several changes in its paragraph.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzz-tablerows.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# Hancom Office writes paraend="1" only for the single change range of a paragraph. With
+# more of them a range that takes the break has paraend="0" and ends with the text, and an
+# HWP made from it left the break unchanged. Reading HWPX now takes the break into an empty
+# insertion at the end of the paragraph, and into the last deletion when it ends there and
+# the next hp:p has merged="1". In rhwp sample issue5169, an HWP and the HWPX Hancom Office
+# wrote from it, all 510 ranges but four come back as in the HWP; the four are insertions of
+# text and break, which the HWPX does not tell from insertions of the text.
+# Writing HWPX closes an inserted break before a deletion around it, so that it stays the
+# empty range it is read by.
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index 7b8be79..9e2c8ac 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -5763,2 +5763,2 @@ mod hwpx_tracked_text_tests {
+-        // ranges and are written paraend="0", so 177 come back, as in Hancom Office's own
+-        // HWP -> HWPX -> HWP round trip of this file (177 hp:deleteBegin).
++        // ranges and are written paraend="0". merged="1" of the next paragraph brings them
++        // back (Hancom Office's own HWP -> HWPX -> HWP round trip of this file loses them).
+@@ -5766,2 +5766,2 @@ mod hwpx_tracked_text_tests {
+-        assert_eq!(deletions(&from_hwpx), 177);
+-        assert_eq!(deletions(&reread), 177);
++        assert_eq!(deletions(&from_hwpx), 182);
++        assert_eq!(deletions(&reread), 182);
+diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
+index c99e210..33287f1 100644
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -762 +762,3 @@ impl Paragraph {
+-    /// marks in range-tag order; an empty range closes after it opens.
++    /// marks in range-tag order; an empty range closes after it opens. So does an
++    /// insertion of the break alone, before a deletion that ends there closes:
++    /// `insertBegin insertEnd` with nothing in it is all that tells it.
+@@ -782,0 +785,3 @@ impl Paragraph {
++            let new_break = range.tag >> 24 == 0x10
++                && range.end == self.char_count
++                && range.start.saturating_add(1) == range.end;
+@@ -796 +801,6 @@ impl Paragraph {
+-            marks.push((range.end, end_rank, mark(range.end, end)));
++            let (end_pos, end_rank) = if new_break {
++                (range.start, 1)
++            } else {
++                (range.end, end_rank)
++            };
++            marks.push((end_pos, end_rank, mark(end_pos, end)));
+diff --git a/src/model/paragraph/tests.rs b/src/model/paragraph/tests.rs
+index d78e207..a476aa1 100644
+--- a/src/model/paragraph/tests.rs
++++ b/src/model/paragraph/tests.rs
+@@ -1777,0 +1778,36 @@ fn track_change_marks_follow_hancom_hwpx() {
++
++// why-hwp: paragraph 7 of the same sample has an inserted break inside a deletion. Hancom
++// Office lists insertions first; the marks are the same when the deletion is listed first.
++#[test]
++fn inserted_break_closes_before_the_deletion_around_it() {
++    let tag = |kind: u32, id: u32, start: u32, end: u32| RangeTag {
++        start,
++        end,
++        tag: kind << 24 | id,
++    };
++    let order = |range_tags: Vec<RangeTag>| {
++        let para = Paragraph {
++            text: "0123456789abc".into(),
++            char_offsets: (0..13).collect(),
++            char_count: 14,
++            range_tags,
++            ..Default::default()
++        };
++        para.track_change_marks(&mut 0)
++            .iter()
++            .map(|m| {
++                let t = m.track.unwrap();
++                (m.char_idx, t.tc_id, t.begin, t.para_end)
++            })
++            .collect::<Vec<_>>()
++    };
++    let (text, brk, del) = (tag(0x10, 19, 2, 13), tag(0x10, 18, 13, 14), tag(0x11, 189, 2, 14));
++    let tail = [
++        (13, 19, false, false),
++        (13, 18, true, false),
++        (13, 18, false, false),
++        (13, 189, false, false),
++    ];
++    assert_eq!(order(vec![text.clone(), brk.clone(), del.clone()])[2..], tail);
++    assert_eq!(order(vec![del, text, brk])[2..], tail);
++}
+diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
+index 5289229..0faac4b 100644
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -1342 +1342,3 @@ fn parse_paragraph_body(
+-    para.range_tags.extend(track.range_tags(para.char_count));
++    let next_merged = track.has_deletion_end() && next_paragraph_is_merged(reader);
++    para.range_tags
++        .extend(track.range_tags(para.char_count, next_merged));
+@@ -2363,0 +2366,6 @@ impl TrackedParagraph {
++    fn has_deletion_end(&self) -> bool {
++        self.marks
++            .iter()
++            .any(|(_, mark)| mark.delete && !mark.begin)
++    }
++
+@@ -2368,3 +2376,8 @@ impl TrackedParagraph {
+-    /// Empty ranges are left out, as Hancom Office leaves them out when it saves HWPX as
+-    /// HWP (rhwp sample issue5169: its 590 paragraphs match but for these).
+-    fn range_tags(&self, char_count: u32) -> Vec<RangeTag> {
++    ///
++    /// Among other ranges Hancom Office writes `paraend="0"` also for one that takes the
++    /// break. Two kinds are still told: an empty insertion at the end of the paragraph is
++    /// the insertion of the break, and with `next_merged` (the next `hp:p` has `merged="1"`)
++    /// the last deletion, when it ends there, takes the break. Both get back the range of
++    /// the HWP that Hancom Office wrote the HWPX from (rhwp sample issue5169). Any other
++    /// empty range is left out, as Hancom Office leaves them out when it saves HWPX as HWP.
++    fn range_tags(&self, char_count: u32, next_merged: bool) -> Vec<RangeTag> {
+@@ -2371,0 +2385,4 @@ impl TrackedParagraph {
++        let last_deletion = self
++            .marks
++            .iter()
++            .rposition(|(_, mark)| mark.delete && !mark.begin);
+@@ -2376 +2393 @@ impl TrackedParagraph {
+-        for &(pos, mark) in &self.marks {
++        for (i, &(pos, mark)) in self.marks.iter().enumerate() {
+@@ -2385 +2402,8 @@ impl TrackedParagraph {
+-            let end = if mark.para_end { char_count } else { pos };
++            let takes_break = mark.para_end
++                || pos == text_end
++                    && if mark.delete {
++                        next_merged && Some(i) == last_deletion
++                    } else {
++                        start == pos
++                    };
++            let end = if takes_break { char_count } else { pos };
+@@ -2434,0 +2459,18 @@ impl TrackedParagraph {
++/// why-hwp: whether the element after the `hp:p` just read is an `hp:p` with
++/// `merged="1"`. Reads ahead on a copy of `reader`.
++fn next_paragraph_is_merged(reader: &Reader<&[u8]>) -> bool {
++    let mut ahead = reader.clone();
++    loop {
++        match ahead.read_event() {
++            Ok(Event::Start(e) | Event::Empty(e)) => {
++                return local_name(e.name().as_ref()) == b"p"
++                    && e.attributes()
++                        .flatten()
++                        .any(|a| a.key.as_ref().as_bytes() == b"merged" && parse_u8(&a) == 1);
++            }
++            Ok(Event::Text(_) | Event::Comment(_)) => {}
++            _ => return false,
++        }
++    }
++}
++
+@@ -8400 +8442,2 @@ mod tests {
+-    // character and paragraph shape changes; a `paraend="1"` deletion takes the break.
++    // character and paragraph shape changes; a `paraend="1"` deletion takes the break, and
++    // so does an empty insertion at the end of the paragraph.
+@@ -8417 +8460,4 @@ mod tests {
+-        assert_eq!(tags(0), vec![(2, 4, 0x1000_0003), (0, 2, 0x1100_0004)]);
++        assert_eq!(
++            tags(0),
++            vec![(2, 4, 0x1000_0003), (0, 2, 0x1100_0004), (7, 8, 0x1000_0003)]
++        );
+@@ -8428,0 +8475,42 @@ mod tests {
++    // why-hwp: with `paraend="0"` on every range of a paragraph, `merged` of the next one
++    // tells that the last deletion takes the break. The ranges are those of paragraphs 6, 7
++    // and 26 of rhwp sample issue5169, an HWP and the HWPX Hancom Office wrote from it.
++    #[test]
++    fn deletion_before_a_merged_paragraph_takes_the_break() {
++        let del = |id: u32, text: &str| {
++            format!(
++                r#"<hp:deleteBegin Id="{id}" TcId="{id}"/>{text}<hp:deleteEnd Id="{id}" TcId="{id}" paraend="0"/>"#
++            )
++        };
++        let ins = |id: u32, text: &str| {
++            format!(
++                r#"<hp:insertBegin Id="{id}" TcId="{id}"/>{text}<hp:insertEnd Id="{id}" TcId="{id}" paraend="0"/>"#
++            )
++        };
++        let ranges = |first: &str, between: &str, merged: u8| {
++            let xml = format!(
++                r#"<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"><hp:p merged="0"><hp:run><hp:t>{first}</hp:t></hp:run></hp:p>{between}<hp:p merged="{merged}"><hp:run><hp:t>x</hp:t></hp:run></hp:p></hs:sec>"#
++            );
++            parse_hwpx_section(&xml).unwrap().paragraphs[0]
++                .range_tags
++                .iter()
++                .map(|r| (r.start, r.end, r.tag >> 24))
++                .collect::<Vec<_>>()
++        };
++        let empty = format!("{}{}", ins(1, "ab"), del(2, ""));
++        let text = format!("{}{}", del(1, "ab"), del(2, &format!("cd{}", ins(3, ""))));
++        assert_eq!(ranges(&empty, "", 1), vec![(0, 2, 0x10), (2, 3, 0x11)]);
++        assert_eq!(ranges(&empty, "\n<!-- -->\n", 1), vec![(0, 2, 0x10), (2, 3, 0x11)]);
++        assert_eq!(ranges(&empty, "", 0), vec![(0, 2, 0x10)]);
++        assert_eq!(
++            ranges(&text, "", 1),
++            vec![(0, 2, 0x11), (2, 5, 0x11), (4, 5, 0x10)]
++        );
++        assert_eq!(
++            ranges(&text, "", 0),
++            vec![(0, 2, 0x11), (2, 4, 0x11), (4, 5, 0x10)]
++        );
++        // Text after the change: the break stays.
++        assert_eq!(ranges(&format!("{text}e"), "", 1), vec![(0, 2, 0x11), (2, 4, 0x11)]);
++    }
++

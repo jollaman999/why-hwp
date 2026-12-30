@@ -322,6 +322,25 @@ now gives the text Hancom Office 2024 gives when it rejects them in the HWP.
 Hancom Office opens an HWPX with these marks, but rejecting there still leaves
 the four empty paragraphs.
 
+`patches/rhwp-zzzzz-trackbreak.patch` keeps the change of a paragraph break
+when the paragraph has other changes. Hancom Office writes `paraend="0"` then,
+and the HWP made from such an HWPX left the break unchanged. An empty insertion
+at the end of a paragraph now takes the break, and so does the last deletion
+when it ends there and the next paragraph has `merged="1"`. In rhwp sample
+issue5169, an HWP and the HWPX Hancom Office wrote from it, the HWP written
+from the HWPX now has the ranges of the first HWP but for four insertions of
+text and break, which the HWPX does not tell from insertions of the text.
+Hancom Office itself loses five of its deletions when it saves the HWPX as HWP.
+
+`patches/rhwp-zzzzz-trackcomment.patch` reads an HWPX hidden comment as the
+control it is in HWP, 8 units of the text. It was left out of the count, so an
+HWP save moved it to the end of the paragraph, or into the place of the next
+control, away from the changes around it.
+
+`patches/rhwp-zzzzz-zhiddencomment.patch` writes the hidden comment of an HWP
+with the records Hancom Office 2024 writes: rhwp had its paragraphs one level
+too deep and a shorter list header.
+
 Of the 18 documents the layout patches were measured with, the PDF, TXT and
 HWP outputs are the same byte for byte before and after the three patches. The
 HWPX outputs differ only for the two HWP documents with memos, by the memo

@@ -1,0 +1,76 @@
+# rhwp hidden comments for why-hwp: write an HWP hidden comment as Hancom Office does.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzz-zgroupcaption.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# The list of a hidden comment was written with 6 bytes of LIST_HEADER and its paragraphs
+# one level below it. Hancom Office 2024 writes 16 bytes and the paragraphs at the level of
+# the LIST_HEADER, as for footnotes, and so does this.
+diff --git a/src/serializer/control.rs b/src/serializer/control.rs
+--- a/src/serializer/control.rs
++++ b/src/serializer/control.rs
+@@ -1388 +1388,3 @@
+-    serialize_list_header_with_paragraphs(&comment.paragraphs, level + 1, records);
++    // why-hwp: 16 bytes and the paragraphs beside the LIST_HEADER, as Hancom Office 2024
++    // writes it. They were one level deeper.
++    serialize_footnote_endnote_list_header(&comment.paragraphs, 0, level + 1, records);
+@@ -3277,20 +3278,0 @@
+-}
+-
+-/// LIST_HEADER(간단) + 문단 목록 직렬화
+-fn serialize_list_header_with_paragraphs(
+-    paragraphs: &[crate::model::paragraph::Paragraph],
+-    level: u16,
+-    records: &mut Vec<Record>,
+-) {
+-    let mut w = ByteWriter::new();
+-    w.write_u16(paragraphs.len() as u16).unwrap();
+-    w.write_u32(0).unwrap(); // list_attr
+-
+-    records.push(Record {
+-        tag_id: tags::HWPTAG_LIST_HEADER,
+-        level,
+-        size: 0,
+-        data: w.into_bytes(),
+-    });
+-
+-    serialize_paragraph_list(paragraphs, level + 1, records);
+diff --git a/src/serializer/control/tests.rs b/src/serializer/control/tests.rs
+--- a/src/serializer/control/tests.rs
++++ b/src/serializer/control/tests.rs
+@@ -1381,0 +1382,34 @@
++
++// why-hwp: the records Hancom Office 2024 writes for a hidden comment, a 16-byte LIST_HEADER
++// with the paragraphs at its own level.
++#[test]
++fn hidden_comment_paragraphs_stand_beside_the_list_header() {
++    let comment = crate::model::control::HiddenComment {
++        paragraphs: vec![Paragraph {
++            text: "a".to_string(),
++            char_count: 2,
++            char_offsets: vec![0],
++            ..Default::default()
++        }],
++        ..Default::default()
++    };
++    let mut records = Vec::new();
++    serialize_control(
++        &Control::HiddenComment(Box::new(comment)),
++        1,
++        None,
++        &mut records,
++    );
++    let shape: Vec<_> = records.iter().map(|r| (r.tag_id, r.level)).collect();
++    assert_eq!(
++        shape[..4],
++        [
++            (tags::HWPTAG_CTRL_HEADER, 1),
++            (tags::HWPTAG_LIST_HEADER, 2),
++            (tags::HWPTAG_PARA_HEADER, 2),
++            (tags::HWPTAG_PARA_TEXT, 3),
++        ]
++    );
++    assert_eq!(records[1].data[..2], [1, 0]);
++    assert_eq!(records[1].data.len(), 16);
++}
