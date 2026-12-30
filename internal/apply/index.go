@@ -160,6 +160,7 @@ type indexer struct {
 	raw   []byte
 	sec   *section
 	cells int
+	conts []*container // the cells read so far, innermost first
 }
 
 func (ix *indexer) off() int { return int(ix.dec.InputOffset()) }
@@ -413,6 +414,7 @@ func (ix *indexer) cell(tblLoc string, row, col, start int) (*tcell, error) {
 	ph := fmt.Sprintf("\x00c%d", ix.cells)
 	first := len(ix.sec.paras)
 	firstTbl := len(ix.sec.tblSeq)
+	firstCont := len(ix.conts)
 	cont := &container{loc: ph}
 	c := &tcell{cont: cont, start: start, tagEnd: ix.off(), subTagEnd: -1,
 		addr: [2]int{-1, -1}, span: [2]int{-1, -1}, size: [2]int{-1, -1}, rowSpan: 1, colSpan: 1}
@@ -480,6 +482,12 @@ func (ix *indexer) cell(tblLoc string, row, col, start int) (*tcell, error) {
 					*s = loc + strings.TrimPrefix(*s, ph)
 				}
 			}
+			// Nested cells were registered under placeholder names.
+			for _, c := range ix.conts[firstCont:] {
+				delete(ix.sec.cells, c.loc)
+				fix(&c.loc)
+				ix.sec.cells[c.loc] = c
+			}
 			for _, p := range ix.sec.paras[first:] {
 				fix(&p.loc)
 				if p.cont.loc != "" {
@@ -491,14 +499,7 @@ func (ix *indexer) cell(tblLoc string, row, col, start int) (*tcell, error) {
 			}
 			cont.loc = loc
 			ix.sec.cells[loc] = cont
-			// Nested cells were registered under placeholder names.
-			for k, c := range ix.sec.cells {
-				if strings.HasPrefix(k, ph) {
-					fix(&c.loc)
-					delete(ix.sec.cells, k)
-					ix.sec.cells[c.loc] = c
-				}
-			}
+			ix.conts = append(ix.conts, cont)
 			return c, nil
 		}
 	}

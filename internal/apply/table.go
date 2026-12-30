@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // rowLocRe matches a table row loc: the loc of a table, nested ones
@@ -189,10 +190,23 @@ func (ed *editor) newCell(s *section, c *tcell, h int, text string) (string, err
 	return b.String(), nil
 }
 
+// attrPattern returns the expression that finds attribute name in a start tag.
+// setAttr runs on every cell below a new row, so each is compiled once.
+func attrPattern(name string) *regexp.Regexp {
+	if re, ok := attrPatterns.Load(name); ok {
+		return re.(*regexp.Regexp)
+	}
+	re := regexp.MustCompile(`(\s` + regexp.QuoteMeta(name) + `\s*=\s*")[^"]*(")`)
+	attrPatterns.Store(name, re)
+	return re
+}
+
+var attrPatterns sync.Map // attribute name -> *regexp.Regexp
+
 // setAttr sets attribute name of a start tag to value, adding it when the
 // tag lacks it.
 func setAttr(tag, name, value string) string {
-	re := regexp.MustCompile(`(\s` + regexp.QuoteMeta(name) + `\s*=\s*")[^"]*(")`)
+	re := attrPattern(name)
 	if re.MatchString(tag) {
 		return re.ReplaceAllString(tag, "${1}"+strings.ReplaceAll(value, "$", "$$")+"${2}")
 	}

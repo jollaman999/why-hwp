@@ -1,7 +1,10 @@
 package apply
 
 import (
+	"fmt"
+	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -216,5 +219,46 @@ func TestParseSpecInsertRow(t *testing.T) {
 	}
 	if o := s.Ops[0]; o.Op != "insert_row" || len(o.Rows) != 1 || o.Rows[0][2] != "c" {
 		t.Errorf("parsed %+v", o)
+	}
+}
+
+// Tables three deep, with siblings before and after the inner tables: every
+// nested cell must be found under its final location and no placeholder may
+// stay behind.
+func TestIndexNestedCells(t *testing.T) {
+	cell := func(row, col int, body string) string {
+		return fmt.Sprintf(`<hp:tc><hp:subList>%s</hp:subList><hp:cellAddr colAddr="%d" rowAddr="%d"/></hp:tc>`, body, col, row)
+	}
+	para := func(body string) string {
+		return `<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">` + body + `</hp:run></hp:p>`
+	}
+	table := func(a, b, c string) string {
+		return `<hp:tbl><hp:tr>` + cell(0, 0, a) + cell(0, 1, b) + `</hp:tr><hp:tr>` + cell(1, 0, c) + `</hp:tr></hp:tbl>`
+	}
+	text := para(`<hp:t>x</hp:t>`)
+	inner := table(text, text, text)
+	mid := table(text, para(inner+inner), text)
+	raw := `<hs:sec xmlns:hs="s" xmlns:hp="` + nsParagraph + `" xmlns:hc="` + nsCore + `">` + para(table(para(mid), text, para(inner))) + `</hs:sec>`
+	s, err := indexSection(0, "section0.xml", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := func(loc string) []string { return []string{loc + "/r0/c0", loc + "/r0/c1", loc + "/r1/c0"} }
+	want := leaf("s0/p0/t0")
+	want = append(want, leaf("s0/p0/t0/r0/c0/p0/t0")...)
+	want = append(want, leaf("s0/p0/t0/r0/c0/p0/t0/r0/c1/p0/t0")...)
+	want = append(want, leaf("s0/p0/t0/r0/c0/p0/t0/r0/c1/p0/t1")...)
+	want = append(want, leaf("s0/p0/t0/r1/c0/p0/t0")...)
+	var got []string
+	for loc, c := range s.cells {
+		if c.loc != loc {
+			t.Errorf("cell %q is listed as %q", c.loc, loc)
+		}
+		got = append(got, loc)
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("cells:\n got %q\nwant %q", got, want)
 	}
 }
