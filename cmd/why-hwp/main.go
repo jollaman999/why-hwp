@@ -101,6 +101,7 @@ type argFlags struct {
 // against the flags the commands define.
 var commandArgFlags = map[string]argFlags{
 	"apply":    {paths: []string{"spec", "o"}, bools: []string{"no-track", "force"}},
+	"changes":  {paths: []string{"loc-file", "o"}, bools: []string{"accept", "reject", "delete-memos", "force"}},
 	"convert":  {paths: []string{"o"}, bools: []string{"force"}},
 	"extract":  {paths: []string{"o"}, bools: []string{"force"}},
 	"info":     {},

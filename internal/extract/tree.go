@@ -28,6 +28,8 @@ type node struct {
 	touched bool              // the node or something in it changed
 	empty   bool              // written without its content
 	set     map[string]string // attribute values to write in the start tag
+	unset   []string          // attributes to leave out of the start tag
+	cut     map[int]bool      // text left out, by the index of the child it comes before
 	order   []*node           // children in a new order, written without the text between them
 }
 
@@ -135,6 +137,37 @@ func (n *node) setAttr(name, value string) {
 	n.touch()
 }
 
+// dropAttr leaves an attribute out of the start tag.
+func (n *node) dropAttr(name string) {
+	n.unset = append(n.unset, name)
+	n.touch()
+}
+
+// textGaps returns the byte range of the text before each child and, last,
+// of the text after the last one.
+func (n *node) textGaps() [][2]int {
+	if n.self {
+		return nil
+	}
+	gaps := make([][2]int, 0, len(n.kids)+1)
+	pos := n.tagEnd
+	for _, k := range n.kids {
+		gaps = append(gaps, [2]int{pos, k.start})
+		pos = k.end
+	}
+	return append(gaps, [2]int{pos, n.closeStart})
+}
+
+// cutGap leaves out the text before child i, or after the last child when
+// i is their number.
+func (n *node) cutGap(i int) {
+	if n.cut == nil {
+		n.cut = map[int]bool{}
+	}
+	n.cut[i] = true
+	n.touch()
+}
+
 // kept reports whether n is in the output.
 func (n *node) kept() bool {
 	for x := n; x != nil; x = x.parent {
@@ -172,7 +205,11 @@ func write(b *bytes.Buffer, raw []byte, n *node) {
 		b.Write(raw[n.start:n.end])
 		return
 	}
-	b.WriteString(startTag(string(raw[n.start:n.tagEnd]), n.set))
+	tag := string(raw[n.start:n.tagEnd])
+	for _, name := range n.unset {
+		tag = regexp.MustCompile(`\s`+regexp.QuoteMeta(name)+`\s*=\s*("[^"]*"|'[^']*')`).ReplaceAllString(tag, "")
+	}
+	b.WriteString(startTag(tag, n.set))
 	if n.self {
 		return
 	}
@@ -188,10 +225,15 @@ func write(b *bytes.Buffer, raw []byte, n *node) {
 		return
 	}
 	pos := n.tagEnd
-	for _, k := range n.kids {
-		b.Write(raw[pos:k.start])
+	for i, k := range n.kids {
+		if !n.cut[i] {
+			b.Write(raw[pos:k.start])
+		}
 		write(b, raw, k)
 		pos = k.end
+	}
+	if n.cut[len(n.kids)] {
+		pos = n.closeStart
 	}
 	b.Write(raw[pos:n.end])
 }

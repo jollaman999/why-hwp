@@ -23,6 +23,7 @@ const (
 	masterPrefix = "Contents/masterpage"
 	memoLinks    = "Contents/memoExtended.xml"
 	scriptDir    = "Scripts/"
+	historyDir   = "DocHistory/"
 	// engineMarks starts the names of the empty marker parts the built-in
 	// engine adds to what it converts and reads back for the layout.
 	engineMarks = "META-INF/rhwp-"
@@ -401,7 +402,11 @@ func cleanMemoLinks(files map[string]*zip.File, names []string, parts map[string
 		if removed[name] {
 			continue
 		}
-		sec, err := parseTree(parts[name])
+		body, err := current(files, parts, name)
+		if err != nil {
+			return err
+		}
+		sec, err := parseTree(body)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}

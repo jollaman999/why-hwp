@@ -91,6 +91,22 @@ Writes a copy of an HWPX document with the edits in the spec recorded as tracked
 
 The preview text and picture inside the package show the document before the edit, so the copy has an empty preview text and no preview picture; Hancom Office makes them again when it saves. Pictures, OLE objects and charts that a `-no-track` edit leaves unused are removed from the package too, and so is a title that was text the edit removed. The document history (`DocHistory/`, versions saved in the document) is left as it is and can still hold the old text, as can anything else the document did not use before the edit.
 
+### changes
+
+```sh
+why-hwp changes -accept|-reject|-delete-memos -o out.hwpx [-author NAME] [-loc LOC,... | -loc-file FILE] [-timeout 10m] [-force] in.hwpx|in.hwp
+```
+
+Writes a copy of a document with its tracked changes accepted (`-accept`: inserted text stays, deleted text goes) or rejected (`-reject`: the other way round). Without `-author` and `-loc` every change is settled, and the copy has no tracked change, change record or change author left. `-author` takes only the changes of that author, `-loc` only those in the given locations, separated by commas; `-loc-file` reads the locations from a file, one per line, and ignores what follows a tab, so lines of `text` output can be used as they are. Together they take the changes that match both. The changes that are not taken stay tracked. Locations are the ones `why-hwp text -view markup` prints for the input. One takes in what is inside it: a paragraph its tables, text boxes, notes and the headers anchored in it, a table its cells. `-delete-memos` deletes every memo, whatever `-author` and `-loc` say; it can be used with `-accept` or `-reject` or alone.
+
+A change that takes a paragraph break joins the paragraph to the next one of the same section, cell or text box. The joined paragraph has the paragraph shape of its first part that is not removed as a whole; no document at hand shows which shape Hancom Office gives it. The last paragraph of a cell, text box or section stays, empty. Objects (tables, pictures, shapes) in a removed range go with it. A field, such as a memo or a hyperlink, that loses its start or its end is taken out whole; the text it was on stays. Changes of character and paragraph shapes are settled too: rejecting puts back the shape that the change record names. That this is the shape before the change was read from a document with 181 such changes that Hancom Office saved, not from Hancom Office rejecting them.
+
+Before the output is written it is read back, and its text must be what `text -view accepted` (or `original`) prints for the input, apart from the locations; otherwise nothing is written and changes exits with status 1. There is one difference. When a paragraph has several tracked ranges, Hancom Office does not mark in it that a deletion takes its break, only in the next paragraph (`merged="1"`). `changes` joins the two, as Hancom Office prints them, while `text` prints them apart; stderr lists these paragraphs. For an insertion Hancom Office stores nothing of the kind, so rejecting can leave an empty paragraph where the inserted break was.
+
+Changes that cannot be settled safely are refused with an error: a range without its end mark, a range that runs into a paragraph `-loc` does not name, a shape change whose record names no known shape (`-reject`), and joining a paragraph whose list number is stored as text (`hp:switch`, which Hancom Office writes for deep list levels) to the one before it. Nothing to do is an error too.
+
+Paragraphs that are not changed keep their bytes; changed ones lose their cached line layout, which Hancom Office rebuilds. The preview is emptied and the document history (`DocHistory/`, versions saved in the document) is left out, as both hold the text as it was; so are pictures, OLE objects and charts nothing uses any more, and a title whose text is gone. The change-tracking setting of the document (`hh:trackchageConfig`) stays as it is: it has no text and names no change. An `.hwp` input is converted to HWPX with the built-in engine first, as in `apply`; when the conversion loses tracked changes or memos, nothing is written.
+
 ### verify
 
 ```sh
