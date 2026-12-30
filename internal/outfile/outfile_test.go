@@ -114,6 +114,34 @@ func TestConcurrentWritersOneWins(t *testing.T) {
 	onlyFiles(t, dir, "a")
 }
 
+// With force the writers replace each other's file and all succeed. Windows
+// refuses a rename while another one of the same name is under way.
+func TestConcurrentForcedWriters(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "out.txt")
+	var wg sync.WaitGroup
+	errs := make([]error, 16)
+	for i := range errs {
+		wg.Go(func() {
+			for range 20 {
+				if err := Write(name, []byte(strings.Repeat(string(rune('a'+i)), 1000)), true); err != nil {
+					errs[i] = err
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("writer %d: %v", i, err)
+		}
+	}
+	if got := read(t, name); len(got) != 1000 || strings.Trim(got, got[:1]) != "" {
+		t.Errorf("mixed or cut output of %d bytes", len(got))
+	}
+	onlyFiles(t, dir, "out.txt")
+}
+
 func TestFailedWriteKeepsOld(t *testing.T) {
 	dir := t.TempDir()
 	name := filepath.Join(dir, "a")

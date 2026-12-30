@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 
 	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
@@ -105,7 +108,7 @@ func write(name string, force bool, fill func(io.Writer) error) error {
 		}
 		f.Close()
 	}
-	if err := os.Rename(tmp.Name(), name); err != nil {
+	if err := rename(tmp.Name(), name); err != nil {
 		if !force {
 			os.Remove(name)
 		}
@@ -113,6 +116,20 @@ func write(name string, force bool, fill func(io.Writer) error) error {
 	}
 	done = true
 	return nil
+}
+
+// rename is os.Rename. Windows refuses it while another program has the new
+// name open or is replacing it as well, so there it is tried again for about
+// two seconds.
+func rename(from, to string) error {
+	end := time.Now().Add(2 * time.Second)
+	for {
+		err := os.Rename(from, to)
+		if err == nil || runtime.GOOS != "windows" || time.Now().After(end) {
+			return err
+		}
+		time.Sleep(time.Millisecond + mrand.N(20*time.Millisecond))
+	}
 }
 
 // createTemp creates a new file beside name. os.CreateTemp is not used
