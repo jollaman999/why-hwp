@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jollaman999/why-hwp/internal/engine"
+	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -40,6 +41,7 @@ func register(name, summary string, run func(args []string, stdout, stderr io.Wr
 }
 
 func main() {
+	tempdir.Handle()
 	stderr := safeWriter{os.Stderr}
 	engine.Warn = func(msg string) { fmt.Fprintln(stderr, "why-hwp: warning: "+msg) }
 	os.Exit(run(os.Args[1:], os.Stdout, stderr))

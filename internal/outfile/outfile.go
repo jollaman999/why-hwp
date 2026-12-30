@@ -12,6 +12,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
 
 // ErrExist is wrapped by the error for an output that already exists.
@@ -73,6 +75,8 @@ func write(name string, force bool, fill func(io.Writer) error) error {
 		}
 		return err
 	}
+	untrack := tempdir.Track(tmp.Name())
+	defer untrack()
 	done := false
 	defer func() {
 		if !done {

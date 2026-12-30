@@ -37,8 +37,9 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	date := fset.String("date", "", "tracked-change time, RFC 3339 (default: now)")
 	noTrack := fset.Bool("no-track", false, "edit without recording tracked changes")
 	force := fset.Bool("force", false, "overwrite an existing output file")
+	timeout := fset.Duration("timeout", 10*time.Minute, "time limit, including the first engine compile for an .hwp input")
 	fset.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: why-hwp apply -spec spec.json -o out.hwpx [-author NAME] [-date RFC3339] [-no-track] [-force] <in.hwpx|in.hwp>")
+		fmt.Fprintln(stderr, "Usage: why-hwp apply -spec spec.json -o out.hwpx [-author NAME] [-date RFC3339] [-no-track] [-timeout 10m] [-force] <in.hwpx|in.hwp>")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "Applies the ops in the spec to a copy of the document. Locations are the")
 		fmt.Fprintln(stderr, "ones 'why-hwp text' prints for the input; ops do not renumber each other.")
@@ -84,6 +85,9 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if *specPath == "" || *out == "" {
 		return fail(2, "-spec and -o are required")
 	}
+	if *timeout <= 0 {
+		return fail(2, "-timeout must be positive")
+	}
 	if strings.ToLower(filepath.Ext(*out)) != ".hwpx" {
 		return fail(2, "output must be a .hwpx file: %s", *out)
 	}
@@ -118,20 +122,22 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(2, "%s: %v", *specPath, err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
 	src := in
 	var orig *model.Document
 	if isHWP {
-		if orig, err = hwp.Read(in); err != nil {
-			return fail(1, "%s: %v", in, err)
-		}
-		tmp, err := os.MkdirTemp("", "why-hwp-apply-")
+		cp, remove, err := copyInput("apply", in)
 		if err != nil {
 			return fail(1, "%v", err)
 		}
-		defer os.RemoveAll(tmp)
-		src = filepath.Join(tmp, "input.hwpx")
-		if err := engine.Convert(context.Background(), in, src, "hwpx"); err != nil {
-			return fail(1, "%s: convert to HWPX: %v", in, err)
+		defer remove()
+		if orig, err = within(ctx, func() (*model.Document, error) { return hwp.Read(cp) }); err != nil {
+			return fail(1, "%s: %v", in, timeoutError(ctx, err, *timeout))
+		}
+		src = filepath.Join(filepath.Dir(cp), "converted.hwpx")
+		if err := engine.Convert(ctx, cp, src, "hwpx"); err != nil {
+			return fail(1, "%s: convert to HWPX: %v", in, timeoutError(ctx, err, *timeout))
 		}
 		fmt.Fprintf(stderr, "why-hwp apply: converted %s to HWPX with the built-in engine; the conversion can lose parts of the document, check the result with why-hwp verify -orig %s %s\n", in, in, *out)
 	}
@@ -139,14 +145,16 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, "%v", err)
 	}
-	res, err := apply.Apply(data, spec, apply.Options{
-		Track:   !*noTrack,
-		Author:  *author,
-		Date:    when,
-		BaseDir: filepath.Dir(*specPath),
+	res, err := within(ctx, func() (*apply.Result, error) {
+		return apply.Apply(data, spec, apply.Options{
+			Track:   !*noTrack,
+			Author:  *author,
+			Date:    when,
+			BaseDir: filepath.Dir(*specPath),
+		})
 	})
 	if err != nil {
-		return fail(1, "%s: %v", in, err)
+		return fail(1, "%s: %v", in, timeoutError(ctx, err, *timeout))
 	}
 	pre, err := parseHWPX(data)
 	if err != nil {

@@ -199,59 +199,6 @@ func TestDetachDoneCtx(t *testing.T) {
 	}
 }
 
-// TestRemoveStaleWork checks that only work directories unmodified for more
-// than staleWorkAge are deleted, and that symbolic links, files and other
-// names are left alone.
-func TestRemoveStaleWork(t *testing.T) {
-	tmp := t.TempDir()
-	now := time.Now()
-	old := now.Add(-staleWorkAge - time.Minute)
-	young := now.Add(-staleWorkAge + time.Minute)
-	target := t.TempDir()
-	keepFile := filepath.Join(target, "keep")
-	if err := os.WriteFile(keepFile, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mk := func(name string, mtime time.Time) string {
-		p := filepath.Join(tmp, name)
-		if err := os.MkdirAll(filepath.Join(p, "out"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(p, mtime, mtime); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	gone := mk(workDirPrefix+"old", old)
-	kept := []string{mk(workDirPrefix+"young", young), mk("other-old", old)}
-	file := filepath.Join(tmp, workDirPrefix+"file")
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(file, old, old); err != nil {
-		t.Fatal(err)
-	}
-	kept = append(kept, file)
-	link := filepath.Join(tmp, workDirPrefix+"link")
-	if err := os.Symlink(target, link); err == nil {
-		kept = append(kept, link)
-	}
-
-	removeStaleWork(tmp, now)
-	if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-		t.Errorf("%s not removed: %v", gone, err)
-	}
-	for _, p := range kept {
-		if _, err := os.Lstat(p); err != nil {
-			t.Errorf("%s removed: %v", p, err)
-		}
-	}
-	if _, err := os.Stat(keepFile); err != nil {
-		t.Errorf("file behind a symbolic link removed: %v", err)
-	}
-	removeStaleWork(filepath.Join(tmp, "missing"), now)
-}
-
 // trackRunner answers track-count with report and records the command and
 // the file the engine was given.
 type trackRunner struct {

@@ -21,6 +21,7 @@ import (
 	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/jollaman999/why-hwp/internal/outfile"
+	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
 
 func init() {
@@ -85,24 +86,32 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "why-hwp convert: %v\n", err)
 		return 1
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	src, remove, err := copyInput("convert", in)
+	if err != nil {
+		fmt.Fprintf(stderr, "why-hwp convert: %v\n", err)
+		return 1
+	}
+	defer remove()
 	var check func(out string) error
 	if (f == hancom.HWP || f == hancom.HWPX) && !strings.EqualFold(filepath.Ext(in), ".docx") {
-		want, err := trackChangeCount(in, *timeout)
+		want, err := trackChangeCount(ctx, src)
 		switch {
 		case err == nil:
-			check = func(out string) error { return checkTrackChanges(want, out, *timeout) }
+			check = func(out string) error { return checkTrackChanges(ctx, want, out) }
 		case *eng == "hancom":
 			fmt.Fprintf(stderr, "why-hwp convert: warning: %s: cannot count tracked changes, the output is not checked for lost ones: %v\n", in, err)
 		default:
-			fmt.Fprintf(stderr, "why-hwp convert: %s: count tracked changes: %v\n", in, err)
+			fmt.Fprintf(stderr, "why-hwp convert: %s: count tracked changes: %v\n", in, timeoutError(ctx, err, *timeout))
 			return 1
 		}
 	}
 	var res hancom.Result
 	if *eng == "hancom" {
 		res, err = convertChecked(dst, f, *force, check, func(out string) (hancom.Result, error) {
-			return hancom.Convert(context.Background(), hancom.Options{
-				In:      in,
+			return hancom.Convert(ctx, hancom.Options{
+				In:      src,
 				Out:     out,
 				To:      f,
 				Timeout: *timeout,
@@ -113,10 +122,10 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	} else {
-		res, err = convertBuiltin(in, dst, f, *timeout, *force, check)
+		res, err = convertBuiltin(ctx, src, dst, f, *force, check)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "why-hwp convert: %s: %v\n", in, err)
+		fmt.Fprintf(stderr, "why-hwp convert: %s: %v\n", in, timeoutError(ctx, err, *timeout))
 		return 1
 	}
 	fmt.Fprintf(stdout, "%s: %s, %d bytes, md5 %s\n", res.Out, res.Format, res.Size, res.MD5)
@@ -135,14 +144,9 @@ func defaultTimeout(engine string) time.Duration {
 
 // convertBuiltin converts in to dst with the built-in engine, as
 // convertChecked does.
-func convertBuiltin(in, dst string, f hancom.Format, timeout time.Duration, force bool, check func(string) error) (hancom.Result, error) {
+func convertBuiltin(ctx context.Context, in, dst string, f hancom.Format, force bool, check func(string) error) (hancom.Result, error) {
 	return convertChecked(dst, f, force, check, func(out string) (hancom.Result, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
 		if err := engine.Convert(ctx, in, out, string(f)); err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return hancom.Result{}, fmt.Errorf("conversion did not finish within %s", timeout)
-			}
 			return hancom.Result{}, err
 		}
 		st, err := os.Stat(out)
@@ -166,11 +170,11 @@ func convertChecked(dst string, f hancom.Format, force bool, check func(string) 
 			return res, fmt.Errorf("%s: already exists (use -force to overwrite)", dst)
 		}
 	}
-	tmp, err := os.MkdirTemp("", "why-hwp-convert-")
+	tmp, remove, err := tempdir.New("convert")
 	if err != nil {
 		return res, err
 	}
-	defer os.RemoveAll(tmp)
+	defer remove()
 	out := filepath.Join(tmp, "output."+string(f))
 	if res, err = conv(out); err != nil {
 		return res, err
@@ -216,14 +220,12 @@ func (c *counter) Write(b []byte) (int, error) {
 // file name, counted as 'why-hwp info' counts them. The file is read as what
 // it holds, whatever its extension. A file the readers of why-hwp cannot
 // open, such as an HWP 3.0 file or a distribution document, is counted by
-// the built-in engine within timeout.
-func trackChangeCount(name string, timeout time.Duration) (int, error) {
-	n, err := readTrackChanges(name)
-	if err == nil {
-		return n, nil
+// the built-in engine.
+func trackChangeCount(ctx context.Context, name string) (int, error) {
+	n, err := within(ctx, func() (int, error) { return readTrackChanges(name) })
+	if err == nil || ctx.Err() != nil {
+		return n, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	n, eerr := engineTrackChanges(ctx, name)
 	if eerr != nil {
 		return 0, fmt.Errorf("%v; built-in engine: %v", err, eerr)
@@ -267,8 +269,8 @@ func readTrackChanges(name string) (int, error) {
 
 // checkTrackChanges counts the tracked changes in out and fails when there
 // are fewer than want, the count of the input.
-func checkTrackChanges(want int, out string, timeout time.Duration) error {
-	got, err := trackChangeCount(out, timeout)
+func checkTrackChanges(ctx context.Context, want int, out string) error {
+	got, err := trackChangeCount(ctx, out)
 	if err != nil {
 		return fmt.Errorf("count tracked changes in the output: %w", err)
 	}

@@ -117,13 +117,13 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	timedOut := func(err error) error {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("the engine did not finish within %s (raise -timeout)", *timeout)
-		}
-		return err
+	timedOut := func(err error) error { return timeoutError(ctx, err, *timeout) }
+	src, remove, err := copyInput("extract", in)
+	if err != nil {
+		return fail(1, "%v", err)
 	}
-	pm, err := pageMap(ctx, in)
+	defer remove()
+	pm, err := pageMap(ctx, src)
 	if err != nil {
 		return fail(1, "%s: page map: %v", in, timedOut(err))
 	}
@@ -132,26 +132,21 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 			return fail(1, "%s: page %d: the document has %d pages", in, n, len(pm.Pages))
 		}
 	}
-	src := in
 	if isHWP {
-		tmp, err := os.MkdirTemp("", "why-hwp-extract-")
-		if err != nil {
-			return fail(1, "%v", err)
-		}
-		defer os.RemoveAll(tmp)
-		src = filepath.Join(tmp, "input.hwpx")
-		if err := engine.Convert(ctx, in, src, "hwpx"); err != nil {
+		conv := filepath.Join(filepath.Dir(src), "converted.hwpx")
+		if err := engine.Convert(ctx, src, conv, "hwpx"); err != nil {
 			return fail(1, "%s: convert to HWPX: %v", in, timedOut(err))
 		}
+		src = conv
 		fmt.Fprintf(stderr, "why-hwp extract: converted %s to HWPX with the built-in engine; the conversion can lose parts of the document\n", in)
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
 		return fail(1, "%v", err)
 	}
-	res, err := extract.Extract(data, pm, pages)
+	res, err := within(ctx, func() (*extract.Result, error) { return extract.Extract(data, pm, pages) })
 	if err != nil {
-		return fail(1, "%s: %v", in, err)
+		return fail(1, "%s: %v", in, timedOut(err))
 	}
 	if err := outfile.Write(*out, res.Data, *force); err != nil {
 		return fail(1, "%v", err)

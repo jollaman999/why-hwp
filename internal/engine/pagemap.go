@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -62,7 +61,7 @@ func PageMap(ctx context.Context, in string) (*PageMapResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	work, err := newWorkDir("in", "dl")
+	work, remove, err := newWorkDir("in", "dl")
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +72,7 @@ func PageMap(ctx context.Context, in string) (*PageMapResult, error) {
 			Warn(msg)
 		}
 		return nil
-	}, func() { os.RemoveAll(work) })
+	}, remove)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jollaman999/why-hwp/internal/filelock"
+	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
 
 //go:embed convert.ps1
@@ -45,12 +48,12 @@ func Convert(ctx context.Context, o Options) (res Result, err error) {
 		}
 	}
 
-	dir, err := os.MkdirTemp("", "why-hwp-convert-")
+	dir, remove, err := tempdir.New("convert")
 	if err != nil {
 		return Result{}, err
 	}
 	defer func() {
-		if rerr := os.RemoveAll(dir); rerr != nil && err == nil {
+		if rerr := remove(); rerr != nil && err == nil {
 			err = fmt.Errorf("remove work directory: %w", rerr)
 		}
 	}()
@@ -105,6 +108,14 @@ func Convert(ctx context.Context, o Options) (res Result, err error) {
 // runScript runs the conversion script and makes sure the Hwp instance it
 // started is gone afterwards.
 func runScript(ctx context.Context, timeout time.Duration, script string, env map[string]string) (reg bool, err error) {
+	// Two runs at once could not tell which Hwp.exe is whose.
+	lctx, cancelLock := context.WithTimeout(ctx, timeout)
+	unlock, err := filelock.Lock(lctx, filepath.Join(os.TempDir(), "why-hwp-hancom.lock"))
+	cancelLock()
+	if err != nil {
+		return false, fmt.Errorf("wait for another why-hwp that is using Hancom Office: %w", err)
+	}
+	defer unlock()
 	before, err := hwpPIDs()
 	if err != nil {
 		return false, err
@@ -201,9 +212,9 @@ read:
 	return reg, nil
 }
 
-// killOwnHwp kills the Hwp process this run started. pid is the one the
-// script reported; when it is unknown the run's process is the only Hwp.exe
-// that is not in before. Processes that were running before are never
+// killOwnHwp kills the Hwp process this run started, pid, the one the script
+// reported. When it is unknown, nothing is killed: an Hwp.exe that is not in
+// before may be one the user opened meanwhile. Processes that were running before are never
 // touched.
 func killOwnHwp(before []int, pid int) (int, error) {
 	now, err := hwpPIDs()
@@ -212,14 +223,10 @@ func killOwnHwp(before []int, pid int) (int, error) {
 	}
 	if pid == 0 {
 		n := newPIDs(before, now)
-		switch len(n) {
-		case 0:
+		if len(n) == 0 {
 			return 0, errors.New("no Hwp.exe of this run is left")
-		case 1:
-			pid = n[0]
-		default:
-			return 0, fmt.Errorf("several new Hwp.exe processes (%v); none killed", n)
 		}
+		return 0, fmt.Errorf("Hwp.exe PID %v started meanwhile and may be the one of this run or yours; not killed", n)
 	}
 	if slices.Contains(before, pid) {
 		return 0, fmt.Errorf("Hwp.exe PID %d was running before this run; not killed", pid)

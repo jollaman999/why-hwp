@@ -67,7 +67,7 @@ func TestConvertBuiltin(t *testing.T) {
 
 	late := filepath.Join(t.TempDir(), "late.pdf")
 	code, _, msg = runCode("convert", "-timeout", "1ms", "-o", late, sampleHWP)
-	if code != 1 || !strings.Contains(msg, "conversion did not finish within 1ms") {
+	if code != 1 || !strings.Contains(msg, "did not finish within 1ms") {
 		t.Errorf("-timeout 1ms: exit %d, stderr %q", code, msg)
 	}
 	if _, err := os.Stat(late); err == nil {
@@ -163,7 +163,7 @@ func TestTrackChangeCheck(t *testing.T) {
 		{again, 13},
 		{misnamed, 13},
 	} {
-		if n, err := trackChangeCount(tc.name, time.Minute); err != nil || n != tc.n {
+		if n, err := trackChangeCount(t.Context(), tc.name); err != nil || n != tc.n {
 			t.Errorf("trackChangeCount(%s) = %d, %v; want %d", tc.name, n, err, tc.n)
 		}
 	}
@@ -173,11 +173,11 @@ func TestTrackChangeCheck(t *testing.T) {
 	}
 
 	for _, want := range []int{0, 12, 13} {
-		if err := checkTrackChanges(want, tracked, time.Minute); err != nil {
+		if err := checkTrackChanges(t.Context(), want, tracked); err != nil {
 			t.Errorf("input %d, output 13: %v", want, err)
 		}
 	}
-	err := checkTrackChanges(2, sampleHWPX, time.Minute)
+	err := checkTrackChanges(t.Context(), 2, sampleHWPX)
 	if want := "tracked changes lost: input 2, output 0; the output is not kept"; err == nil || err.Error() != want {
 		t.Errorf("input 2, output 0: %v, want %q", err, want)
 	}
@@ -296,16 +296,16 @@ func TestTrackChangeMarks(t *testing.T) {
 		if ids, err := trackChangeIDs(b); err != nil || len(ids) != tc.entries {
 			t.Errorf("%s: %d header entries, %v; want %d", filepath.Base(tc.name), len(ids), err, tc.entries)
 		}
-		if n, err := trackChangeCount(tc.name, time.Minute); err != nil || n != tc.n {
+		if n, err := trackChangeCount(t.Context(), tc.name); err != nil || n != tc.n {
 			t.Errorf("trackChangeCount(%s) = %d, %v; want %d", filepath.Base(tc.name), n, err, tc.n)
 		}
 	}
 
-	want, err := trackChangeCount(in, time.Minute)
+	want, err := trackChangeCount(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(out string) error { return checkTrackChanges(want, out, time.Minute) }
+	check := func(out string) error { return checkTrackChanges(t.Context(), want, out) }
 	copyFrom := func(src string) func(string) (hancom.Result, error) {
 		return func(out string) (hancom.Result, error) {
 			b, err := os.ReadFile(src)
@@ -346,10 +346,10 @@ func TestTrackChangeCountEngine(t *testing.T) {
 		asked = append(asked, name)
 		return 7, nil
 	}
-	if n, err := trackChangeCount(hwp3, time.Minute); err != nil || n != 7 {
+	if n, err := trackChangeCount(t.Context(), hwp3); err != nil || n != 7 {
 		t.Errorf("HWP 3.0: %d, %v; want 7 from the engine", n, err)
 	}
-	if n, err := trackChangeCount(sampleHWP, time.Minute); err != nil || n != 0 {
+	if n, err := trackChangeCount(t.Context(), sampleHWP); err != nil || n != 0 {
 		t.Errorf("%s: %d, %v; want 0", sampleHWP, n, err)
 	}
 	if want := []string{hwp3}; strings.Join(asked, ",") != strings.Join(want, ",") {
@@ -357,11 +357,11 @@ func TestTrackChangeCountEngine(t *testing.T) {
 	}
 
 	engineTrackChanges = func(context.Context, string) (int, error) { return 0, errors.New("cannot open") }
-	_, err := trackChangeCount(hwp3, time.Minute)
+	_, err := trackChangeCount(t.Context(), hwp3)
 	if err == nil || !strings.Contains(err.Error(), "HWP 3.x files are not supported; built-in engine: cannot open") {
 		t.Errorf("err = %v, want the reader's and the engine's reason", err)
 	}
-	if err := checkTrackChanges(0, hwp3, time.Minute); err == nil || !strings.HasPrefix(err.Error(), "count tracked changes in the output: ") {
+	if err := checkTrackChanges(t.Context(), 0, hwp3); err == nil || !strings.HasPrefix(err.Error(), "count tracked changes in the output: ") {
 		t.Errorf("uncountable output: %v", err)
 	}
 }

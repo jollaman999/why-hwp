@@ -10,7 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
 
 // Warn receives warnings that do not stop an operation, such as fonts left
@@ -46,7 +47,7 @@ func Convert(ctx context.Context, in, out, to string) error {
 	if err != nil {
 		return err
 	}
-	work, err := newWorkDir("in", "out", "dl")
+	work, remove, err := newWorkDir("in", "out", "dl")
 	if err != nil {
 		return err
 	}
@@ -58,7 +59,7 @@ func Convert(ctx context.Context, in, out, to string) error {
 			Warn(msg)
 		}
 		return copyFile(filepath.Join(work, "out", outName), out)
-	}, func() { os.RemoveAll(work) })
+	}, remove)
 	return err
 }
 
@@ -148,7 +149,7 @@ func Render(ctx context.Context, in string, dpi int, pages []int, keep func(coun
 	if err != nil {
 		return err
 	}
-	work, err := newWorkDir("in", "out", "dl")
+	work, remove, err := newWorkDir("in", "out", "dl")
 	if err != nil {
 		return err
 	}
@@ -159,7 +160,7 @@ func Render(ctx context.Context, in string, dpi int, pages []int, keep func(coun
 			Warn(msg)
 		}
 		return keep(r.count, r.images)
-	}, func() { os.RemoveAll(work) })
+	}, remove)
 	return err
 }
 
@@ -239,7 +240,7 @@ func TrackChanges(ctx context.Context, in string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	work, err := newWorkDir("in")
+	work, remove, err := newWorkDir("in")
 	if err != nil {
 		return 0, err
 	}
@@ -255,7 +256,7 @@ func TrackChanges(ctx context.Context, in string) (int, error) {
 			return 0, err
 		}
 		return parseTrackCount(out)
-	}, nil, func() { os.RemoveAll(work) })
+	}, nil, remove)
 }
 
 // parseTrackCount reads the engine's track-count report.
@@ -290,13 +291,13 @@ func SVG2PNG(ctx context.Context, svg []byte, fonts [][]byte, w, h int) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	work, err := newWorkDir("in", "out")
+	work, remove, err := newWorkDir("in", "out")
 	if err != nil {
 		return nil, err
 	}
 	return detach(ctx, "svg2png", func() ([]byte, error) {
 		return svg2pngIn(ctx, e, work, svg, fonts, w, h)
-	}, nil, func() { os.RemoveAll(work) })
+	}, nil, remove)
 }
 
 // svg2pngIn does the work of SVG2PNG inside the work directory work.
@@ -406,30 +407,21 @@ func detach[T any](ctx context.Context, what string, job func() (T, error), keep
 // detached counts the jobs of detach still running; tests wait on it.
 var detached sync.WaitGroup
 
-// workDirPrefix starts the names of the work directories in the temporary
-// folder.
-const workDirPrefix = "why-hwp-engine-"
-
-// staleWorkAge is how long a work directory has gone unmodified before
-// newWorkDir takes it for one left behind and deletes it.
-const staleWorkAge = time.Hour
-
 // newWorkDir creates a fresh temporary directory with the given
-// subdirectories. The caller removes it. Work directories of earlier runs
-// left in the temporary folder are deleted first (see removeStaleWork).
-func newWorkDir(subs ...string) (string, error) {
-	removeStaleWork(os.TempDir(), time.Now())
-	dir, err := os.MkdirTemp("", workDirPrefix)
+// subdirectories. The caller calls remove, which allows being called twice.
+func newWorkDir(subs ...string) (dir string, remove func(), err error) {
+	dir, rm, err := tempdir.New("engine")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	remove = func() { rm() }
 	for _, s := range subs {
 		if err := os.Mkdir(filepath.Join(dir, s), 0o755); err != nil {
-			os.RemoveAll(dir)
-			return "", err
+			remove()
+			return "", nil, err
 		}
 	}
-	return dir, nil
+	return dir, remove, nil
 }
 
 // copyFile copies src to dst, creating or truncating dst.
@@ -448,23 +440,4 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return w.Close()
-}
-
-// removeStaleWork deletes the directories named workDirPrefix* in tmp that
-// were last modified more than staleWorkAge before now. A run timed out on
-// Windows can leave its work directory behind when the process exits, since
-// files the engine still has open cannot be deleted. Symbolic links and
-// other files are left alone. Errors are ignored.
-func removeStaleWork(tmp string, now time.Time) {
-	ents, _ := os.ReadDir(tmp)
-	for _, ent := range ents {
-		if !ent.IsDir() || !strings.HasPrefix(ent.Name(), workDirPrefix) {
-			continue
-		}
-		info, err := ent.Info()
-		if err != nil || now.Sub(info.ModTime()) <= staleWorkAge {
-			continue
-		}
-		os.RemoveAll(filepath.Join(tmp, ent.Name()))
-	}
 }
