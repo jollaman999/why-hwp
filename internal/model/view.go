@@ -109,9 +109,10 @@ func (s Spans) Changed() bool {
 // paragraph that holds it, each on a line of its own, so the lines are in the
 // order in which the paragraphs end. The hwpx and the hwp reader both use it.
 type Lines struct {
-	Text   Spans
-	Count  int
-	Nested bool // a text box is inside another
+	Text    Spans
+	Count   int
+	HasText bool // a line has text; a text box without any is left out
+	Nested  bool // a text box is inside another
 
 	brk   Change // change of the line break to add before the next line
 	cover Change // change that covers all of the last line
@@ -124,6 +125,7 @@ func (l *Lines) Add(line Spans, brk Change) {
 	}
 	l.Text.Append(line)
 	l.Count++
+	l.HasText = l.HasText || line.Len() > 0
 	l.brk, l.cover = brk, line.cover()
 }
 

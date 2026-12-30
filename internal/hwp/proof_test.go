@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,7 +103,8 @@ type (
 		kind    string
 		paras   []tPara // of a table: one cell each
 		caption tPara
-		delEnd  bool // memo: its field end is in a tracked deletion
+		boxes   []tObj // of a group
+		delEnd  bool   // memo: its field end is in a tracked deletion
 	}
 )
 
@@ -199,6 +201,13 @@ func (h *tHWP) object(o tObj) (c uint16, id uint32, kids []*node) {
 		return 11, ctrlTable, kids
 	case "box":
 		comp := &node{record: record{tag: tagShapeComp}, kids: append([]*node{list}, h.paras(o.paras)...)}
+		return 11, ctrlShape, append(kids, comp)
+	case "group":
+		comp := &node{record: record{tag: tagShapeComp}}
+		for _, b := range o.boxes {
+			_, _, k := h.object(b)
+			comp.kids = append(comp.kids, k...)
+		}
 		return 11, ctrlShape, append(kids, comp)
 	case "equation":
 		return 11, ctrlID("eqed"), kids
@@ -308,6 +317,12 @@ func (h *tHWPX) object(o tObj) string {
 		return s + "</hp:tr></hp:tbl>"
 	case "box":
 		return "<hp:rect><hp:drawText>" + list(o.paras...) + "</hp:drawText>" + caption + "</hp:rect>"
+	case "group":
+		s := "<hp:container>"
+		for _, b := range o.boxes {
+			s += h.object(b)
+		}
+		return s + caption + "</hp:container>"
 	case "equation":
 		return "<hp:equation>" + caption + "</hp:equation>"
 	case "memo":
@@ -412,14 +427,20 @@ func TestProofMarksOutsideText(t *testing.T) {
 }
 
 // The text of a text box inside another is in lines of its own before the
-// line of the paragraph that holds it, the same from both formats and in every
-// view.
-func TestNestedBoxText(t *testing.T) {
+// line of the paragraph that holds it. That of notes, memos and captions in a
+// box is left out, and so is a box without text. Both formats give the same in
+// every view.
+func TestBoxText(t *testing.T) {
 	box := func(ps ...tPara) tObj { return tObj{kind: "box", paras: ps} }
 	del := func(items ...any) tTrack { return tTrack{items: items} }
 	delBreak := func(items ...any) tTrack { return tTrack{items: items, brk: true} }
 	ins := func(items ...any) tTrack { return tTrack{ins: true, items: items} }
 	table := tObj{kind: "table", paras: []tPara{{"칸", box(tPara{"칸 상자"})}}}
+	group := func(boxes ...tObj) tObj { return tObj{kind: "group", boxes: boxes} }
+	in := func(kind string) tObj {
+		return tObj{kind: kind, paras: []tPara{{"안"}, {"둘", box(tPara{"상자"})}}}
+	}
+	captioned := tObj{kind: "table", caption: tPara{"캡션", table}, paras: []tPara{{"칸"}}}
 	for _, c := range []struct {
 		name                       string
 		box                        tObj
@@ -431,7 +452,14 @@ func TestNestedBoxText(t *testing.T) {
 		{"three deep", box(tPara{"a", box(tPara{"b", box(tPara{"c"}), "b"}), "a"}), "c\nbb\naa", "", ""},
 		{"only an inner box", box(tPara{box(tPara{"속"})}), "속\n", "", ""},
 		{"empty inner box", box(tPara{"겉", box(tPara{})}), "\n겉", "", ""},
-		{"all empty", box(tPara{box(tPara{})}), "\n", "", ""},
+		{"notes", box(tPara{"가", in("footNote"), "나", in("endNote"), "다", in("hiddenComment"), in("header"), in("footer"), "라"}, tPara{in("footNote")}), "가나다라\n", "", ""},
+		{"memo", box(tPara{"앞", in("memo"), "뒤"}), "앞뒤", "", ""},
+		{"captions", box(tPara{"앞", tObj{kind: "equation", caption: tPara{"캡션"}}, "중", captioned, tObj{kind: "box", caption: tPara{"캡션"}, paras: []tPara{{"속"}}}, "뒤"}), "속\n앞중뒤", "", ""},
+		{"note in an inner box", box(tPara{"겉", box(tPara{"가", in("footNote"), "나"})}), "가나\n겉", "", ""},
+		{"group", group(box(tPara{"가"}), box(tPara{}, tPara{"나"})), "가\n\n나", "", ""},
+		{"empty box in a group", group(box(tPara{}), box(tPara{"가"}), box(tPara{}, tPara{}), box(tPara{"나"})), "가\n나", "", ""},
+		{"empty paragraphs", box(tPara{}, tPara{"가"}, tPara{}), "\n가\n", "", ""},
+		{"deleted note", box(tPara{"앞", del("1", in("footNote"), "2"), "뒤"}), "앞뒤", "앞12뒤", "앞[-12-]뒤"},
 		{"table is left out", box(tPara{"겉", table, box(tPara{"속", table})}), "속\n겉", "", ""},
 		{"deleted text", box(tPara{"앞", box(tPara{"속", del("1")}), del("2"), "뒤"}), "속\n앞뒤", "속1\n앞2뒤", "속[-1-]\n앞[-2-]뒤"},
 		{"deleted inner box", box(tPara{"앞", del(box(tPara{"속"}, tPara{"둘"})), "뒤"}), "앞뒤", "속\n둘\n앞뒤", "[-속\n둘\n-]앞뒤"},
@@ -455,6 +483,132 @@ func TestNestedBoxText(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Paragraphs without text do not make a text box one that has text, however
+// many they are and in whatever boxes.
+func TestBoxWithoutText(t *testing.T) {
+	box := func(ps ...tPara) tObj { return tObj{kind: "box", paras: ps} }
+	note := tObj{kind: "footNote", paras: []tPara{{"각주"}}}
+	table := tObj{kind: "table", paras: []tPara{{"칸"}}}
+	for name, o := range map[string]tObj{
+		"one":   box(tPara{}),
+		"two":   box(tPara{}, tPara{}),
+		"inner": box(tPara{box(tPara{}, tPara{})}, tPara{}),
+		"group": {kind: "group", boxes: []tObj{box(tPara{}, tPara{}), box(tPara{})}},
+		"note":  box(tPara{note}, tPara{table}),
+	} {
+		doc := []tPara{{"가", o}, {"나"}}
+		for format, d := range map[string]*model.Document{"hwp": new(tHWP).parse(doc), "hwpx": new(tHWPX).parse(t, doc)} {
+			if b := d.Blocks; len(b) != 2 || b[0].Text != "가" || b[1].Text != "나" {
+				t.Errorf("%s: %s: %+v", name, format, b)
+			}
+		}
+	}
+}
+
+// randomParas makes paragraphs of text, changes, marks and objects inside one
+// another. in is what they are in.
+func randomParas(r *rand.Rand, depth int, in string, n *int) []tPara {
+	text := func() string {
+		*n++
+		return fmt.Sprintf("%d.", *n)
+	}
+	box := func() tObj { return tObj{kind: "box", paras: randomParas(r, depth-1, in, n)} }
+	object := func() tObj {
+		if r.IntN(3) == 0 {
+			return box()
+		}
+		o := tObj{kind: []string{"box", "group", "table", "equation", "memo", "footNote", "endNote", "hiddenComment", "header", "footer"}[r.IntN(10)]}
+		switch o.kind {
+		case "group":
+			for range 1 + r.IntN(3) {
+				o.boxes = append(o.boxes, box())
+			}
+		case "equation":
+		case "memo":
+			if in == "memo" {
+				return box() // see TestMemoInMemo
+			}
+			o.paras = randomParas(r, depth-1, "memo", n)
+		default:
+			o.paras = randomParas(r, depth-1, in, n)
+		}
+		switch o.kind {
+		case "box", "group", "table", "equation":
+			if r.IntN(3) == 0 {
+				o.caption = randomParas(r, depth-1, in, n)[0]
+			}
+		}
+		return o
+	}
+	var item func(tracked bool) any
+	item = func(tracked bool) any {
+		switch k := r.IntN(12); {
+		case k < 5 && depth > 0:
+			return object()
+		case k < 7 && !tracked:
+			t := tTrack{ins: k == 5}
+			for range 1 + r.IntN(3) {
+				t.items = append(t.items, item(true))
+			}
+			return t
+		case k == 7:
+			return tMark{text(), text()}
+		}
+		return text()
+	}
+	var ps []tPara
+	for range 1 + r.IntN(3) {
+		p := tPara{}
+		for range r.IntN(5) {
+			p = append(p, item(false))
+		}
+		if len(p) == 1 {
+			// Only the one change of a paragraph says that it takes the break.
+			if t, ok := p[0].(tTrack); ok {
+				t.brk = r.IntN(2) == 0
+				p[0] = t
+			}
+		}
+		ps = append(ps, p)
+	}
+	return ps
+}
+
+// Whatever is inside whatever, both formats give the same text in every view,
+// the same memos and the same proofreading marks.
+func TestSameFromBothFormats(t *testing.T) {
+	boxes := 0
+	for seed := range uint64(1000) {
+		r := rand.New(rand.NewPCG(seed, 1))
+		doc := randomParas(r, 3, "", new(int))
+		fromHWP, fromHWPX := new(tHWP).parse(doc), new(tHWPX).parse(t, doc)
+		fromHWP.Tracked, fromHWPX.Tracked = true, true
+		for _, v := range model.Views {
+			lines := func(d *model.Document) (out []string) {
+				for _, b := range d.InView(v).Blocks {
+					out = append(out, fmt.Sprintf("%s %q", b.Loc, b.Text))
+					if b.Kind == model.KindBox {
+						boxes++
+					}
+				}
+				return out
+			}
+			if a, b := lines(fromHWP), lines(fromHWPX); !reflect.DeepEqual(a, b) {
+				t.Fatalf("seed %d, %s view of %+v\nhwp\n%s\nhwpx\n%s", seed, v, doc, strings.Join(a, "\n"), strings.Join(b, "\n"))
+			}
+		}
+		if a, b := fromHWP.Summary.ProofMarks, fromHWPX.Summary.ProofMarks; !reflect.DeepEqual(a, b) {
+			t.Fatalf("seed %d, marks of %+v\nhwp\n%+v\nhwpx\n%+v", seed, doc, a, b)
+		}
+		if a, b := fromHWP.Summary.Memos, fromHWPX.Summary.Memos; !reflect.DeepEqual(a, b) {
+			t.Fatalf("seed %d, memos of %+v\nhwp\n%+v\nhwpx\n%+v", seed, doc, a, b)
+		}
+	}
+	if boxes < 1000 {
+		t.Errorf("only %d text box lines compared", boxes)
 	}
 }
 

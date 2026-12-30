@@ -22,7 +22,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -766,8 +765,7 @@ func (w *walker) pairMemos() {
 	used := make([]bool, len(w.memoBodies))
 	paired := make([]bool, len(anchors))
 	pair := func(i int, a memoAnchor, b memoBody) {
-		body, _ := joinLines(b.paras, a.change)
-		sp := body.Text
+		sp := joinLines(b.paras, a.change).Text
 		if a.idx >= 0 {
 			memos[a.idx].Text = sp.Text(model.ViewAccepted)
 		}
@@ -1021,9 +1019,9 @@ func readText(n *node, cs changes, t *textBuilder, each func(c uint16, id uint32
 
 // joinLines joins the text of a paragraph list in an object with change
 // outer and of the text boxes in it, one line per paragraph. The line break
-// after a paragraph has the change that takes its break. text tells whether
-// any line has text.
-func joinLines(paras []*node, outer model.Change) (out model.Lines, text bool) {
+// after a paragraph has the change that takes its break.
+func joinLines(paras []*node, outer model.Change) model.Lines {
+	var out model.Lines
 	var add func(paras []*node, outer model.Change)
 	add = func(paras []*node, outer model.Change) {
 		for i, p := range paras {
@@ -1036,11 +1034,10 @@ func joinLines(paras []*node, outer model.Change) (out model.Lines, text bool) {
 				}
 			})
 			out.Add(line, brk)
-			text = text || line.Len() > 0
 		}
 	}
 	add(paras, outer)
-	return out, text
+	return out
 }
 
 // textBuilder collects UTF-16 code units and strings in order, split by
@@ -1165,12 +1162,7 @@ func (w *walker) para(n, next *node, loc, box string) paraResult {
 			w.outer = outer
 			tables++
 		case c == 11 && ctrlHeaderID(ctrl) == ctrlShape:
-			if b := w.shape(ctrl, loc, ch); b.Len() > 0 {
-				if boxes.Len() > 0 {
-					boxes.Add("\n", ch)
-				}
-				boxes.Append(b)
-			}
+			w.shape(ctrl, loc, ch, &boxes)
 			w.boxMarks(ctrl, model.MarkPlace{Loc: box}, ch)
 			w.captionMarks(ctrl, at, ch)
 		default:
@@ -1298,18 +1290,24 @@ func (w *walker) cell(lh *node, paras []*node, tblLoc string) {
 }
 
 // shape reads a 'gso ' control. Every picture inside it (groups
-// included) is recorded at loc, and the text of its text boxes is
-// returned, nothing when they have none. change is the change of the
-// control, which covers the text boxes.
+// included) is recorded at loc, and each of its text boxes that has text
+// is added to boxes. change is the change of the control, which covers the
+// text boxes.
 // A LIST_HEADER directly under the control is the caption and is skipped.
-func (w *walker) shape(ctrl *node, loc string, change model.Change) model.Spans {
+func (w *walker) shape(ctrl *node, loc string, change model.Change, boxes *model.Spans) {
 	lists := boxLists(ctrl, func(pic *node) {
 		w.doc.Summary.Pictures = append(w.doc.Summary.Pictures, model.Picture{Loc: loc, Ref: pictureRef(pic.data)})
 	})
-	if out, text := joinLines(slices.Concat(lists...), change); text || out.Nested {
-		return out.Text
+	for _, paras := range lists {
+		box := joinLines(paras, change)
+		if !box.HasText {
+			continue
+		}
+		if boxes.Len() > 0 {
+			boxes.Add("\n", change)
+		}
+		boxes.Append(box.Text)
 	}
-	return nil
 }
 
 // boxLists returns the paragraphs of each text box in a 'gso ' control and

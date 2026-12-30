@@ -631,7 +631,7 @@ func TestMergedParagraph(t *testing.T) {
 			t.Errorf("%s: %d blocks in the original view, want 2", c.name, n)
 		}
 	}
-	box, _ := joinLines([]*node{trackedPara(units("AB"), two), merged(trackedPara(units("C"), nil))}, 0)
+	box := joinLines([]*node{trackedPara(units("AB"), two), merged(trackedPara(units("C"), nil))}, 0)
 	if got := box.Text.Text(model.ViewAccepted); got != "AC" {
 		t.Errorf("text box: %q", got)
 	}

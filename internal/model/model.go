@@ -20,7 +20,8 @@
 // text. Text-box text is not part of the paragraph that anchors it: it
 // follows that paragraph, and any table cells of it, as one KindBox Block
 // with one line per text-box paragraph. The paragraphs of a text box inside
-// another come before the paragraph that holds it (see Lines).
+// another come before the paragraph that holds it (see Lines). Tables in a
+// text box are left out too, and so is a text box without any text.
 //
 // # Locations
 //

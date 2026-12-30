@@ -639,7 +639,7 @@ func (w *walker) para(loc string) (paraText, error) {
 					w.params = map[string]string{}
 					mark := len(w.doc.Summary.ProofMarks)
 					var text model.Lines
-					err := w.flatten(at.Enter(model.InMemo), nil, &text)
+					err := w.flatten(at.Enter(model.InMemo), &text)
 					params := w.params
 					w.params = nil
 					w.cover = cover
@@ -683,12 +683,12 @@ func (w *walker) para(loc string) (paraText, error) {
 				c := w.change()
 				var text model.Lines
 				w.stored = &stored
-				err := w.flatten(at.Box(), nil, &text)
+				err := w.flatten(at.Box(), &text)
 				w.stored = nil
 				if err != nil {
 					return paraText{}, err
 				}
-				if text.Text.Len() > 0 {
+				if text.HasText {
 					if box.Len() > 0 {
 						box.Add("\n", c)
 					}
@@ -703,7 +703,7 @@ func (w *walker) para(loc string) (paraText, error) {
 					if err := w.dec.Skip(); err != nil {
 						return paraText{}, err
 					}
-				} else if err := w.marks(at.Enter(part), nil); err != nil {
+				} else if err := w.marks(at.Enter(part)); err != nil {
 					return paraText{}, err
 				}
 				continue
@@ -828,13 +828,11 @@ func memoOrigin(params map[string]string) (author, date string) {
 }
 
 // flatten adds the text of every hp:t inside the current element to out, one
-// line per paragraph, ignoring tables. The paragraphs of a text box in a
-// paragraph have lines of their own; those of a note or memo take the text
-// before them in the paragraph into their first line. It adds the proofreading
-// marks in the element, those in tables too, as marks at the place at. When cells is not nil,
-// tables are read as part of the element and it is called for each hp:tr and
-// hp:tc in them; it reports whether it read the element.
-func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool, error), out *model.Lines) error {
+// line per paragraph. Tables, notes, captions and memos in it are left out,
+// and the paragraphs of a text box in a paragraph have lines of their own. It
+// adds the proofreading marks in the element, those in what it leaves out too,
+// as marks at the place at.
+func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 	saveBrk := w.brk
 	defer func() { w.brk, w.delEnd, w.insEnd = saveBrk, false, false }()
 	delEnd := false // see paraText, of the last paragraph
@@ -843,8 +841,6 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 	inPara := 0
 	inRun := -1           // depth of the children of the open hp:run, -1 when none is
 	open := []ownText{{}} // the open paragraphs, after one for what is in none
-	outer := at
-	part := -1 // depth of the open element that at is the place of, -1 when at is outer
 	for {
 		tok, err := w.dec.Token()
 		if err != nil {
@@ -870,30 +866,26 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 				}
 				continue
 			case "tbl":
-				if cells == nil {
-					if err := w.marks(at, nil); err != nil {
-						return err
-					}
-					continue
+				if err := w.marks(at); err != nil {
+					return err
 				}
+				continue
 			case "drawText":
 				brk := w.brk
 				w.brk = 0
-				err := out.Box(w.change(), func() error { return w.flatten(at.Box(), cells, out) })
+				err := out.Box(w.change(), func() error { return w.flatten(at.Box(), out) })
 				if err != nil {
 					return err
 				}
 				w.brk, w.insOpen = brk, false
 				continue
-			case "tr", "tc":
-				if cells != nil {
-					if read, err := cells(t); err != nil {
-						return err
-					} else if read {
-						continue
-					}
-				}
 			case "fieldBegin":
+				if attr(t, "type") == "MEMO" {
+					if err := w.marks(at.Enter(model.InMemo)); err != nil {
+						return err
+					}
+					continue
+				}
 				if typ := ProofType(t); typ != "" {
 					p := &open[len(open)-1]
 					o, err := w.proofBegin(t, typ, at, p.sp.Len())
@@ -925,14 +917,11 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 				inPara++
 				open = append(open, ownText{})
 			}
-			if part < 0 {
-				in := markParts[t.Name.Local]
-				if t.Name.Local == "fieldBegin" && attr(t, "type") == "MEMO" {
-					in = model.InMemo
+			if in := markParts[t.Name.Local]; in != "" {
+				if err := w.marks(at.Enter(in)); err != nil {
+					return err
 				}
-				if in != "" {
-					at, part = at.Enter(in), depth
-				}
+				continue
 			}
 			depth++
 		case xml.EndElement:
@@ -946,9 +935,6 @@ func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool,
 			depth--
 			if depth < inRun {
 				inRun = -1
-			}
-			if depth == part {
-				at, part = outer, -1
 			}
 			if t.Name.Local == "p" && inPara > 0 {
 				inPara--
@@ -976,7 +962,7 @@ func (w *walker) pic(at model.MarkPlace) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			if t.Name.Local == "caption" {
-				if err := w.marks(at.Enter(model.InCaption), nil); err != nil {
+				if err := w.marks(at.Enter(model.InCaption)); err != nil {
 					return err
 				}
 				continue
@@ -1002,20 +988,6 @@ func (w *walker) table(loc string, start xml.StartElement, at model.MarkPlace) e
 	cols, _ := strconv.Atoi(attr(start, "colCnt"))
 	w.doc.Summary.Tables = append(w.doc.Summary.Tables, model.Table{Loc: loc, Rows: rows, Cols: cols})
 	row, col := -1, 0
-	cells := func(t xml.StartElement) (bool, error) {
-		switch t.Name.Local {
-		case "tr":
-			row++
-			col = 0
-		case "tc":
-			if err := w.cell(loc, row, col); err != nil {
-				return false, err
-			}
-			col++
-			return true, nil
-		}
-		return false, nil
-	}
 	depth := 0
 	for {
 		tok, err := w.dec.Token()
@@ -1024,16 +996,20 @@ func (w *walker) table(loc string, start xml.StartElement, at model.MarkPlace) e
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "caption" {
-				// apply numbers the cells of a table in a caption like this too.
-				if err := w.marks(at.Enter(model.InCaption), cells); err != nil {
+			switch t.Name.Local {
+			case "caption":
+				if err := w.marks(at.Enter(model.InCaption)); err != nil {
 					return err
 				}
 				continue
-			}
-			if read, err := cells(t); err != nil {
-				return err
-			} else if read {
+			case "tr":
+				row++
+				col = 0
+			case "tc":
+				if err := w.cell(loc, row, col); err != nil {
+					return err
+				}
+				col++
 				continue
 			}
 			depth++

@@ -66,8 +66,8 @@ func parseSection(t *testing.T, body string) (*model.Document, error) {
 }
 
 // Reading the marks of a part the text leaves out changes nothing else: a
-// change marker there does not reach the text after it, and the cells of a
-// table in a caption keep the locations apply gives them.
+// change marker there does not reach the text after it, and a table in a
+// caption is no part of the table that has the caption.
 func TestMarksLeaveTextAlone(t *testing.T) {
 	mark := proofBeginXML("1", "LINE", "$RevisionLine;") + ht("a") + proofEndXML("1")
 	note := func(body string) string {
@@ -87,16 +87,19 @@ func TestMarksLeaveTextAlone(t *testing.T) {
 			t.Errorf("%s: changed", b.Loc)
 		}
 	}
-	if want := []string{"s0/p0 본문", "s0/p1 ", "s0/p1/t0/r0/c0 캡션 칸a", "s0/p1/t0/r0/c0 칸"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"s0/p0 본문", "s0/p1 ", "s0/p1/t0/r0/c0 칸"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("blocks %q, want %q", got, want)
 	}
 	want := []model.ProofMark{
 		{Loc: "s0/p0", In: "footnote", Kind: "line", Command: "$RevisionLine;"},
 		{Loc: "s0/p1", In: "caption", Kind: "line", Text: "a", Command: "$RevisionLine;"},
-		{Loc: "s0/p1/t0/r0/c0/p0", Kind: "line", Text: "a", Command: "$RevisionLine;"},
+		{Loc: "s0/p1", In: "caption", Kind: "line", Text: "a", Command: "$RevisionLine;"},
 	}
 	if !reflect.DeepEqual(doc.Summary.ProofMarks, want) {
 		t.Errorf("marks\n%+v\nwant\n%+v", doc.Summary.ProofMarks, want)
+	}
+	if want := []model.Table{{Loc: "s0/p1/t0", Rows: 1, Cols: 1}}; !reflect.DeepEqual(doc.Summary.Tables, want) {
+		t.Errorf("tables %+v, want %+v", doc.Summary.Tables, want)
 	}
 }
 
