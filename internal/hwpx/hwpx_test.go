@@ -279,6 +279,15 @@ func TestTruncatedSection(t *testing.T) {
 	}
 }
 
+func TestEmptySection(t *testing.T) {
+	for _, section := range []string{"", `<?xml version="1.0"?>`} {
+		zr := buildHWPX(t, map[string]string{"Contents/section0.xml": section}, []string{"Contents/section0.xml"})
+		if _, err := Parse(zr); err == nil || !strings.Contains(err.Error(), "section0.xml: holds no XML") {
+			t.Errorf("section %q: err = %v", section, err)
+		}
+	}
+}
+
 // TestTrackedChanges reads markers written the way apply writes them: a
 // replacement, a new paragraph, a deleted paragraph, a deleted cell
 // paragraph, and a paragraph added after the last one, which marks the

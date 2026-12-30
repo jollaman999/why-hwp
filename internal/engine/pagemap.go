@@ -88,7 +88,7 @@ type mapped struct {
 // pageMapIn does the work of PageMap inside the work directory work.
 func pageMapIn(ctx context.Context, e runner, work, in string) (mapped, error) {
 	inName := "input" + strings.ToLower(filepath.Ext(in))
-	if err := copyFile(in, filepath.Join(work, "in", inName)); err != nil {
+	if err := copyInput(in, filepath.Join(work, "in", inName)); err != nil {
 		return mapped{}, err
 	}
 	guestIn := "/in/" + inName

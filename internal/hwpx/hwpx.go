@@ -11,6 +11,7 @@ package hwpx
 import (
 	"archive/zip"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -332,9 +333,13 @@ func readSection(f *zip.File, sec int, doc *model.Document) error {
 	defer closer.Close()
 	w := &walker{dec: dec, doc: doc, memos: map[string]int{}}
 	p := 0
+	root := false
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
+			if !root {
+				return errors.New("holds no XML element; the file is damaged")
+			}
 			return nil
 		}
 		if err != nil {
@@ -344,6 +349,7 @@ func readSection(f *zip.File, sec int, doc *model.Document) error {
 		if !ok {
 			continue
 		}
+		root = true
 		if w.marker(se) {
 			if err := dec.Skip(); err != nil {
 				return err

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -73,7 +74,7 @@ func Convert(ctx context.Context, in, out, to string) error {
 // fonts have to be installed.
 func convertIn(ctx context.Context, e runner, work, in, outName, to string) (missingFonts, error) {
 	inName := "input" + strings.ToLower(filepath.Ext(in))
-	if err := copyFile(in, filepath.Join(work, "in", inName)); err != nil {
+	if err := copyInput(in, filepath.Join(work, "in", inName)); err != nil {
 		return missingFonts{}, err
 	}
 	guestIn := "/in/" + inName
@@ -174,7 +175,7 @@ type rendered struct {
 // renderIn does the work of Render inside the work directory work.
 func renderIn(ctx context.Context, e runner, work, in string, dpi int, pages []int) (rendered, error) {
 	inName := "input" + strings.ToLower(filepath.Ext(in))
-	if err := copyFile(in, filepath.Join(work, "in", inName)); err != nil {
+	if err := copyInput(in, filepath.Join(work, "in", inName)); err != nil {
 		return rendered{}, err
 	}
 	guestIn := "/in/" + inName
@@ -246,7 +247,7 @@ func TrackChanges(ctx context.Context, in string) (int, error) {
 	}
 	return detach(ctx, "track-count", func() (int, error) {
 		inName := "input" + strings.ToLower(filepath.Ext(in))
-		if err := copyFile(in, filepath.Join(work, "in", inName)); err != nil {
+		if err := copyInput(in, filepath.Join(work, "in", inName)); err != nil {
 			return 0, err
 		}
 		out, err := e.run(ctx, []string{"track-count", "--in", "/in/" + inName}, []mount{
@@ -422,6 +423,26 @@ func newWorkDir(subs ...string) (dir string, remove func(), err error) {
 		}
 	}
 	return dir, remove, nil
+}
+
+// copyInput copies the document src to dst for the engine to read. It
+// refuses an HWPX package with an empty section, which rhwp would lay out as
+// a blank page.
+func copyInput(src, dst string) error {
+	if err := copyFile(src, dst); err != nil {
+		return err
+	}
+	zr, err := zip.OpenReader(dst)
+	if err != nil {
+		return nil // not a package; the engine tells what it is
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "Contents/section") && strings.HasSuffix(f.Name, ".xml") && f.UncompressedSize64 == 0 {
+			return fmt.Errorf("%s is empty; the file is damaged", f.Name)
+		}
+	}
+	return nil
 }
 
 // copyFile copies src to dst, creating or truncating dst.
