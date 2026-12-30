@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
@@ -47,7 +48,25 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, stderr))
 }
 
+// run runs the command line args. Output to stdout is buffered; when it
+// cannot be written in full, as on a full disk, a command that otherwise
+// succeeded fails.
 func run(args []string, stdout, stderr io.Writer) int {
+	out := bufio.NewWriter(stdout)
+	code := dispatch(args, out, stderr)
+	if err := out.Flush(); err != nil {
+		fmt.Fprintf(stderr, "why-hwp: write output: %v\n", err)
+		if code == 0 {
+			code = 1
+			if args[0] == "verify" {
+				code = 2 // 1 is for violations
+			}
+		}
+	}
+	return code
+}
+
+func dispatch(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		usage(stderr)
 		return 2

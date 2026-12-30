@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -47,8 +48,8 @@ func runRender(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 2
 	}
-	if *dpi <= 0 {
-		fmt.Fprintln(stderr, "why-hwp render: -dpi must be positive")
+	if *dpi <= 0 || *dpi > math.MaxInt32 {
+		fmt.Fprintf(stderr, "why-hwp render: -dpi must be positive and at most %d\n", math.MaxInt32)
 		return 2
 	}
 	if *timeout <= 0 {
