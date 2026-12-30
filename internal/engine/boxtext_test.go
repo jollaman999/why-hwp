@@ -24,6 +24,9 @@ type paraMaker struct {
 	r       *rand.Rand
 	id      int  // last id used
 	tracked bool // with tracked changes
+	// plain leaves captions off groups. The engine loses the text boxes of a
+	// group whose caption holds a shape when it converts an HWP file to HWPX.
+	plain bool
 }
 
 func (m *paraMaker) next() int {
@@ -114,7 +117,11 @@ func (m *paraMaker) item(depth int, in string) string {
 		for range 2 + m.r.IntN(2) {
 			s += m.box(depth, in, 1) + `</hp:rect>`
 		}
-		return s + shapeSize + m.caption(depth, in) + `</hp:container>`
+		s += shapeSize
+		if !m.plain {
+			s += m.caption(depth, in)
+		}
+		return s + `</hp:container>`
 	case 4, 5:
 		cols := 1 + m.r.IntN(2)
 		s := m.object("tbl", fmt.Sprintf(`pageBreak="CELL" repeatHeader="1" rowCnt="1" colCnt="%d" cellSpacing="0" borderFillIDRef="3" noAdjust="0"`, cols)) +
