@@ -35,6 +35,10 @@ var markParts = map[string]string{
 	"caption":       model.InCaption,
 }
 
+// IsPart reports whether local names an element whose paragraphs are not part
+// of the text.
+func IsPart(local string) bool { return markParts[local] != "" }
+
 // marks reads the rest of the current element, whose paragraphs are not part
 // of the text, and adds the proofreading marks in it. It leaves the state of
 // the tracked changes as it was.

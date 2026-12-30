@@ -31,6 +31,9 @@ type rowInsert struct {
 // change (Hancom Office does not record one either); text given in rows
 // is inserted into the new cells as tracked text.
 func (ed *editor) insertRow(o *Op) error {
+	if err := notInBox(o.Loc, "add table rows"); err != nil {
+		return err
+	}
 	m := rowLocRe.FindStringSubmatch(o.Loc)
 	if m == nil {
 		return fmt.Errorf("bad loc %q (want a table row, e.g. s0/p3/t0/r1)", o.Loc)

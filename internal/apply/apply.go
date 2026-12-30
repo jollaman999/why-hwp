@@ -312,11 +312,22 @@ func atoi(b []byte) int {
 var locRe = regexp.MustCompile(`^s(\d+)/p\d+(?:/t\d+/r\d+/c\d+(?:/p\d+)?)*$`)
 
 // resolve finds the paragraph a loc names. A cell loc names the cell's
-// first paragraph; cell is then the cell. The location of text-box text
-// names no paragraph that can be edited.
+// first paragraph; cell is then the cell. A text-box loc without a
+// paragraph number names the only paragraph of the text boxes.
 func (ed *editor) resolve(loc string) (p *para, cell *container, err error) {
-	if strings.HasSuffix(loc, model.BoxSuffix) {
-		return nil, nil, fmt.Errorf("loc %q is text-box text, which apply cannot edit", loc)
+	if strings.Contains(loc, model.BoxSuffix) {
+		box, n, err := ed.boxParas(loc)
+		if err != nil {
+			return nil, nil, err
+		}
+		if n < 0 && len(box) > 1 {
+			return nil, nil, fmt.Errorf("%s has %d paragraphs; address one as %s/pN: %s", loc, len(box), loc, listParas(box))
+		}
+		p := box[max(n, 0)]
+		if p.why != "" {
+			return nil, nil, fmt.Errorf("%s is %s; apply cannot edit it", p.loc, p.why)
+		}
+		return p, nil, nil
 	}
 	m := locRe.FindStringSubmatch(loc)
 	if m == nil {
@@ -587,7 +598,7 @@ func prevSibling(p *para) *para {
 func (ed *editor) run(o *Op) error {
 	switch o.Op {
 	case "set_text":
-		p, cell, err := ed.resolve(o.Loc)
+		p, cell, err := ed.target(o.Loc)
 		if err != nil {
 			return err
 		}
@@ -614,7 +625,10 @@ func (ed *editor) run(o *Op) error {
 		return ed.placeText(p, e, x)
 
 	case "replace":
-		p, cell, err := ed.resolve(o.Loc)
+		if strings.HasSuffix(o.Loc, model.BoxSuffix) {
+			return ed.replaceInBox(o)
+		}
+		p, cell, err := ed.target(o.Loc)
 		if err != nil {
 			return err
 		}
@@ -626,16 +640,7 @@ func (ed *editor) run(o *Op) error {
 			return fmt.Errorf("%s: already changed by %s", p.loc, e.owner)
 		}
 		text, refs := e.visible()
-		find := []rune(o.Find)
-		var hits []int
-		for i := 0; i+len(find) <= len(text); {
-			if string(text[i:i+len(find)]) == o.Find {
-				hits = append(hits, i)
-				i += len(find)
-				continue
-			}
-			i++
-		}
+		hits := occurrences(text, o.Find)
 		switch {
 		case len(hits) == 0 && cell != nil && len(cell.paras) > 1:
 			return fmt.Errorf("%s: %q not found in %q; cell %s has %d paragraphs and its loc names the first, address the others as %s/pN",
@@ -645,19 +650,11 @@ func (ed *editor) run(o *Op) error {
 		case len(hits) > 1 && !o.All:
 			return fmt.Errorf("%s: %q occurs %d times; set \"all\": true or use a longer find", p.loc, o.Find, len(hits))
 		}
-		for _, h := range hits {
-			span := refs[h : h+len(find)]
-			ed.remove(e, span)
-			if *o.With != "" {
-				last := span[len(span)-1]
-				a := &e.ts[last.t].atoms[last.a]
-				a.after = append(a.after, ed.insertText(p.sec.pfx, *o.With, false))
-			}
-		}
+		ed.substitute(e, refs, hits, o)
 		return nil
 
 	case "insert_after", "insert_before":
-		p, _, err := ed.resolve(o.Loc)
+		p, _, err := ed.target(o.Loc)
 		if err != nil {
 			return err
 		}
@@ -693,7 +690,7 @@ func (ed *editor) run(o *Op) error {
 		return nil
 
 	case "delete":
-		p, _, err := ed.resolve(o.Loc)
+		p, _, err := ed.target(o.Loc)
 		if err != nil {
 			return err
 		}
@@ -702,6 +699,13 @@ func (ed *editor) run(o *Op) error {
 			return fmt.Errorf("%s holds the section settings and cannot be deleted", p.loc)
 		case p.hasTable:
 			return fmt.Errorf("%s holds a table; deleting tables is not supported", p.loc)
+		case p.nested:
+			return fmt.Errorf("%s holds a text box with paragraphs of its own; deleting it with them is not supported (set_text with an empty text leaves the box)", p.loc)
+		}
+		for _, q := range p.box {
+			if q.edit != nil && q.edit.changesText() {
+				return fmt.Errorf("%s: another op changes %s in its text box", p.loc, q.loc)
+			}
 		}
 		e, err := ed.claim(p, "delete")
 		if err != nil {
@@ -714,7 +718,7 @@ func (ed *editor) run(o *Op) error {
 				}
 			}
 			for _, id := range p.ends {
-				if m := p.sec.memos[id]; m != nil && !m.deleted {
+				if m := p.sc.memos[id]; m != nil && !m.deleted {
 					return fmt.Errorf("%s holds the end of memo %q of %s; untracked delete would break it (delete_memo it first)", p.loc, m.text, m.p.loc)
 				}
 			}
@@ -761,6 +765,9 @@ func (ed *editor) run(o *Op) error {
 	case "delete_memo":
 		// Hancom Office removes a memo outright even when it records
 		// changes, so this is never tracked.
+		if err := notInBox(o.Loc, "delete memos"); err != nil {
+			return err
+		}
 		p, _, err := ed.resolve(o.Loc)
 		if err != nil {
 			return err
@@ -792,6 +799,9 @@ func (ed *editor) run(o *Op) error {
 		loc := o.Loc
 		if o.After != "" {
 			loc = o.After
+		}
+		if err := notInBox(loc, "add pictures"); err != nil {
+			return err
 		}
 		p, _, err := ed.resolve(loc)
 		if err != nil {
@@ -885,6 +895,9 @@ func (ed *editor) charShape(loc string) (string, error) {
 }
 
 func contName(c *container) string {
+	if c.sc != nil {
+		return "text box"
+	}
 	if c.loc == "" {
 		return "section"
 	}
@@ -1051,7 +1064,7 @@ func (ed *editor) render(s *section) ([]byte, error) {
 	}
 	for _, p := range s.paras {
 		e := p.edit
-		if e == nil {
+		if e == nil || p.gone() {
 			continue
 		}
 		if len(e.before) > 0 {

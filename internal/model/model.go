@@ -32,7 +32,7 @@
 //	s0/p3/t0/r1/c2               table 0 anchored in paragraph 3, row 1, column 2
 //	s0/p3/t0/r1/c2/p1            paragraph 1 of that cell, when the cell has several
 //	s0/p3/t0/r1/c2/p0/t0/r0/c1   table nested in paragraph 0 of that cell
-//	s0/p12#box                   text boxes anchored in paragraph 12 (read-only)
+//	s0/p12#box                   text boxes anchored in paragraph 12
 //
 // Rows and columns are grid addresses: a cell that spans columns keeps
 // the address of its top-left grid slot. In docx a body-level table takes
@@ -40,8 +40,10 @@
 // takes a paragraph number of that cell, and every block is in s0.
 //
 // A KindBox location is the anchor's location followed by BoxSuffix. It
-// tells where the text is but is not an address apply takes: text-box
-// text cannot be edited.
+// names the text of all of them; apply takes one paragraph of it as
+// s0/p12#box/p0, s0/p12#box/p1, ..., one number per line of the Block, where
+// a forced line break inside a paragraph does not start a new number. No
+// Block has such a location.
 //
 // # Tracked changes
 //

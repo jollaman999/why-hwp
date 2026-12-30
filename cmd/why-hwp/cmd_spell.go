@@ -45,7 +45,7 @@ func runSpell(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "wrong, or right in some names and fields, and needs a person to decide.")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "-spec takes an .hwpx or .hwp file in the accepted view and holds the")
-		fmt.Fprintln(stderr, "errors only. Text boxes (#box) are left out: apply does not edit them.")
+		fmt.Fprintln(stderr, "errors only, those in text boxes (#box) included.")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "Exit status: 0 no errors (checks allowed), 1 errors found, 2 usage error")
 		fmt.Fprintln(stderr, "or a file that cannot be read or written.")
@@ -135,10 +135,10 @@ func writeSpellSpec(name string, force bool, rep *spell.Report, stored, shown *m
 	for _, f := range left {
 		why := "no text around it that occurs once"
 		switch {
-		case strings.HasSuffix(f.Loc, model.BoxSuffix):
-			why = "apply does not edit text boxes"
 		case !f.Fixed():
 			why = "no correction known"
+		case strings.HasSuffix(f.Loc, model.BoxSuffix):
+			why = "no text around it that occurs once in one paragraph of the text box"
 		}
 		fmt.Fprintf(stderr, "why-hwp spell: not in %s: %s %s (%s)\n", name, f.Loc, oneLine(f.Wrong), why)
 	}

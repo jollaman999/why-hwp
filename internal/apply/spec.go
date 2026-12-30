@@ -11,8 +11,17 @@ import (
 // the input document as 'why-hwp text' prints it, so earlier operations do
 // not shift the numbers seen by later ones. A cell with several paragraphs
 // is printed as one block per paragraph (.../c2/p0, .../c2/p1); the bare
-// cell loc still names its first paragraph. Text-box blocks (loc ending in
-// "#box") are read-only and every op refuses them.
+// cell loc still names its first paragraph.
+//
+// A text-box block (loc ending in "#box") is addressed by paragraph:
+// s0/p12#box/p1 is the second paragraph of the text boxes anchored in s0/p12,
+// counted as 'why-hwp text' prints them, one per line, those of a text box
+// inside another before the paragraph that holds it; a forced line break in a
+// paragraph does not start a new one. The bare s0/p12#box names the only
+// paragraph; with several, only replace takes it and looks for find in all
+// of them. The ops for text (set_text, replace, insert_after, insert_before,
+// delete) and delete_proof_mark work in text boxes, the others refuse them.
+// delete_proof_mark takes the bare s0/p12#box for all that is in the boxes.
 type Spec struct {
 	Ops []Op `json:"ops"`
 }
@@ -46,7 +55,8 @@ type Spec struct {
 //	                                    insert, punct and replace put there
 //	delete_proof_mark  loc|all, mark, find
 //	                                    delete a proofreading mark that starts
-//	                                    at loc, or every one with all
+//	                                    at loc, or every one with all, those in
+//	                                    text boxes, notes and headers included
 //
 // set_text, insert_after and insert_before also take char_shape, a loc
 // whose character shape the new text gets instead of the usual one.

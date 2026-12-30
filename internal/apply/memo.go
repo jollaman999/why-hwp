@@ -42,6 +42,9 @@ func (ed *editor) addMemo(o *Op) error {
 	if strings.TrimSpace(ed.opt.Author) == "" {
 		return fmt.Errorf("an author is required to add a memo")
 	}
+	if err := notInBox(o.Loc, "add memos"); err != nil {
+		return err
+	}
 	p, cell, err := ed.resolve(o.Loc)
 	if err != nil {
 		return err

@@ -25,16 +25,26 @@ type section struct {
 	pfx    string // prefix bound to the paragraph namespace, e.g. "hp"
 	core   string // prefix bound to the core namespace, e.g. "hc"
 	paras  []*para
-	byLoc  map[string]*para
+	byLoc  map[string]*para // paragraphs of the body and of cells, those of text boxes are in para.box
 	cells  map[string]*container
-	ends   map[string]fieldEnd // field ends by the id of their fieldBegin
-	memos  map[string]*memo    // memos by the id of their fieldBegin
-	fields []field             // the other fields, in document order
-
-	proofs map[string]*proof // proofreading marks by the id of their fieldBegin
+	*scope         // fields of the body and of cells
+	fields []field // the other fields there, in document order
 
 	tables map[string]*table // tables by loc, nested ones included
 	tblSeq []*table          // the same tables in document order
+}
+
+// scope holds the fields that start and end in the same list of paragraphs.
+// A text box, note or memo has one of its own, so that an id used again in
+// it does not take the place of one in the body.
+type scope struct {
+	ends   map[string]fieldEnd // field ends by the id of their fieldBegin
+	memos  map[string]*memo    // memos by the id of their fieldBegin
+	proofs map[string]*proof   // proofreading marks by the id of their fieldBegin
+}
+
+func newScope() *scope {
+	return &scope{ends: map[string]fieldEnd{}, memos: map[string]*memo{}, proofs: map[string]*proof{}}
 }
 
 // table is one hp:tbl with the byte offsets insert_row patches: its start
@@ -78,19 +88,21 @@ type fieldEnd struct {
 	span [2]int // fieldEnd, or the hp:ctrl that holds only it
 }
 
-// container is the list of paragraphs that are siblings: a section body
-// or the paragraph list of one table cell.
+// container is the list of paragraphs that are siblings: a section body,
+// the paragraph list of one table cell or, with a scope of its own, that of
+// a text box, note or memo.
 type container struct {
-	loc   string // cell loc, "" for a section body
+	loc   string // cell loc, "" for the others
 	paras []*para
+	sc    *scope // nil for a section body and a cell
 }
 
 // para is one hp:p with the parts of it that apply edits. Only the
 // paragraph's own runs and text nodes are listed: text inside tables,
-// memos, text boxes and other sub-lists belongs to other paragraphs or is
-// not addressable.
+// memos, text boxes and other sub-lists belongs to other paragraphs.
 type para struct {
 	sec    *section
+	sc     *scope
 	loc    string
 	cont   *container
 	start  int // '<' of the start tag
@@ -108,7 +120,109 @@ type para struct {
 
 	hasSecPr, hasTable, hasPic bool
 
+	// box is the paragraphs of the text boxes anchored in it, in the order
+	// 'why-hwp text' prints them, those of text boxes inside others included.
+	// oddBox tells that they may not be the ones text prints.
+	box    []*para
+	oddBox bool
+	// parts is every paragraph in its objects but tables: those of box and
+	// the ones text leaves out, such as those of tables in text boxes, of
+	// notes, headers, captions and memos.
+	parts []*para
+
+	// Of a paragraph in an object: the paragraph that holds that, the memo it
+	// is in, whether it is in a text box of the outermost paragraph and not
+	// in a part text leaves out, why its text cannot be edited ("" when it
+	// can) and whether a text box is inside it.
+	anchor *para
+	inMemo *memo
+	boxed  bool
+	why    string
+	nested bool
+
 	edit *paraEdit
+}
+
+// Reasons the text of a paragraph in a text box cannot be edited. They need a
+// paragraph or text in a place where the format has none.
+const (
+	whyInner = "a paragraph inside another without a text box of its own"
+	whyMixed = "text that shares its line of 'why-hwp text' with text outside the paragraph"
+	whyStray = "text outside any paragraph"
+)
+
+// gone reports whether an untracked edit removes the object p is in.
+func (p *para) gone() bool {
+	for q := p; q.anchor != nil; q = q.anchor {
+		if q.inMemo != nil && q.inMemo.deleted || q.anchor.edit != nil && q.anchor.edit.deleted {
+			return true
+		}
+	}
+	return false
+}
+
+// boxScan collects the paragraphs of the text boxes of one paragraph in the
+// order the hwpx reader prints them, that in which they end.
+type boxScan struct {
+	paras []*para
+	text  bool // the outermost text box being read has text
+}
+
+// inner is where a paragraph in an object of another is.
+type inner struct {
+	root   *para    // paragraph of the body or a cell that holds it all
+	anchor *para    // paragraph that holds the object
+	scan   *boxScan // nil where the reader prints no text
+	line   *[]*para // paragraph of each hp:t with text since the last line, nil for one outside a paragraph
+	boxed  bool     // see para
+	why    string
+	memo   *memo
+}
+
+// add notes an hp:t with text of p.
+func (in *inner) add(p *para) {
+	if in.scan != nil {
+		*in.line = append(*in.line, p)
+		in.scan.text = true
+	}
+}
+
+// end notes the end of p, which ends a line. Paragraphs whose text shares the
+// line are marked: a number would not tell which of them is meant.
+func (in *inner) end(p *para) {
+	if in.scan == nil {
+		return
+	}
+	mixed := func(q *para) {
+		if q != nil && q.why == "" {
+			q.why = whyMixed
+		}
+	}
+	for _, q := range *in.line {
+		if q != p {
+			mixed(p)
+			mixed(q)
+		}
+	}
+	*in.line = (*in.line)[:0]
+	in.scan.paras = append(in.scan.paras, p)
+}
+
+// inside returns the place of what is inside p, p being at in.
+func (p *para) inside(in *inner) *inner {
+	if in == nil {
+		return &inner{root: p, anchor: p}
+	}
+	n := *in
+	n.anchor = p
+	return &n
+}
+
+// apart returns the place of a part at in that text leaves out.
+func (in *inner) apart() *inner {
+	n := *in
+	n.scan, n.line = nil, nil
+	return &n
 }
 
 type run struct {
@@ -124,7 +238,7 @@ type tslot struct {
 }
 
 func indexSection(idx int, name string, raw []byte) (*section, error) {
-	s := &section{idx: idx, name: name, raw: raw, byLoc: map[string]*para{}, cells: map[string]*container{}, ends: map[string]fieldEnd{}, memos: map[string]*memo{}, proofs: map[string]*proof{}, tables: map[string]*table{}}
+	s := &section{idx: idx, name: name, raw: raw, byLoc: map[string]*para{}, cells: map[string]*container{}, scope: newScope(), tables: map[string]*table{}}
 	var err error
 	if s.pfx, err = rootPrefix(raw, nsParagraph); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -148,13 +262,15 @@ func indexSection(idx int, name string, raw []byte) (*section, error) {
 		if !ok || se.Name.Local != "p" {
 			continue
 		}
-		if err := ix.para(fmt.Sprintf("s%d/p%d", idx, n), before, se, body); err != nil {
+		if err := ix.para(fmt.Sprintf("s%d/p%d", idx, n), before, se, body, nil); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		n++
 	}
 	for _, p := range s.paras {
-		s.byLoc[p.loc] = p
+		if p.anchor == nil {
+			s.byLoc[p.loc] = p
+		}
 	}
 	for _, tb := range s.tblSeq {
 		s.tables[tb.loc] = tb
@@ -196,6 +312,140 @@ func (ix *indexer) span(start int, first bool, ctrlStart int) [2]int {
 		}
 	}
 	return [2]int{start, end}
+}
+
+// again returns an indexer that reads the element at raw[start:end] once
+// more, from just after its start tag.
+func (ix *indexer) again(start, end int) (*indexer, error) {
+	sub := &indexer{dec: xmldepth.NewDecoder(bytes.NewReader(ix.raw[start:end]))}
+	_, err := sub.dec.Token()
+	return sub, err
+}
+
+// text reads the rest of an hp:t and reports whether the hwpx reader finds
+// text in it.
+func (ix *indexer) text() (bool, error) {
+	has := false
+	for {
+		tok, err := ix.dec.Token()
+		if err != nil {
+			return false, unexpected(err)
+		}
+		switch t := tok.(type) {
+		case xml.CharData:
+			has = has || len(t) > 0
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "tab", "lineBreak", "nbSpace", "fwSpace", "hyphen":
+				has = true
+			}
+			if err := ix.dec.Skip(); err != nil {
+				return false, err
+			}
+		case xml.EndElement:
+			return has, nil
+		}
+	}
+}
+
+func isMarker(local string) bool {
+	switch local {
+	case "insertBegin", "insertEnd", "deleteBegin", "deleteEnd":
+		return true
+	}
+	return false
+}
+
+// boxes indexes the text box whose hp:drawText was just opened in p, a
+// paragraph of the body or a cell. As the reader does, it leaves out a box
+// without any text.
+func (ix *indexer) boxes(p *para, scan *boxScan) error {
+	n := len(scan.paras)
+	scan.text = false
+	in := p.inside(nil)
+	in.scan, in.boxed = scan, true
+	if err := ix.box(in); err != nil {
+		return err
+	}
+	if !scan.text {
+		scan.paras = scan.paras[:n]
+	}
+	for i, q := range scan.paras[n:] {
+		q.loc = fmt.Sprintf("%s%s/p%d", p.loc, model.BoxSuffix, n+i)
+	}
+	p.box = scan.paras
+	return nil
+}
+
+// box indexes the paragraphs of an hp:drawText just opened at in.
+func (ix *indexer) box(in *inner) error {
+	if in.scan == nil {
+		return ix.list(in)
+	}
+	n := *in
+	var line []*para
+	n.line = &line
+	if err := ix.list(&n); err != nil {
+		return err
+	}
+	if len(line) > 0 {
+		q := &para{sec: ix.sec, loc: in.anchor.loc, anchor: in.anchor, boxed: true, cont: &container{}, why: whyStray}
+		ix.sec.paras = append(ix.sec.paras, q)
+		n.end(q)
+	}
+	return nil
+}
+
+// list indexes the paragraphs in the rest of the element just opened.
+func (ix *indexer) list(in *inner) error {
+	cont := &container{sc: newScope()}
+	depth := 0
+	for {
+		before := ix.off()
+		tok, err := ix.dec.Token()
+		if err != nil {
+			return unexpected(err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			local := t.Name.Local
+			var err error
+			switch {
+			case isMarker(local) || hwpx.ProofType(t) != "":
+				err = ix.dec.Skip()
+			case local == "t":
+				var has bool
+				if has, err = ix.text(); has {
+					in.add(nil)
+				}
+			case local == "tbl" || leftOut(t):
+				err = ix.list(in.apart())
+			case local == "drawText":
+				err = ix.box(in)
+			case local == "p":
+				err = ix.para(in.anchor.loc, before, t, cont, in)
+			default:
+				if local == "subList" {
+					cont = &container{sc: newScope()}
+				}
+				depth++
+			}
+			if err != nil {
+				return err
+			}
+		case xml.EndElement:
+			if depth == 0 {
+				return nil
+			}
+			depth--
+		}
+	}
+}
+
+// leftOut reports whether the reader leaves the paragraphs in se out of the
+// text of a text box, apart from tables.
+func leftOut(se xml.StartElement) bool {
+	return hwpx.IsPart(se.Name.Local) || se.Name.Local == "fieldBegin" && attr(se, "type") == "MEMO"
 }
 
 // memoText reads the rest of a memo hp:fieldBegin and returns the text of
@@ -244,14 +494,30 @@ func (ix *indexer) memoText() (string, error) {
 	}
 }
 
-func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *container) error {
+// para indexes the hp:p that se starts. in is nil for a paragraph of the
+// body or of a cell of it; the others are indexed along with it, as objects
+// of a paragraph are part of its content.
+func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *container, in *inner) error {
 	if len(ix.sec.paras) >= limits.Blocks {
 		return limits.ErrBlocks
 	}
 	p := &para{
 		sec: ix.sec, loc: loc, cont: cont, start: start, tagEnd: ix.off(),
 		paraPr: attr(se, "paraPrIDRef"), style: attr(se, "styleIDRef"), ls: [2]int{-1, -1},
+		sc: cont.sc,
 	}
+	if p.sc == nil {
+		p.sc = ix.sec.scope
+	}
+	lines := 0
+	if in != nil {
+		p.anchor, p.inMemo, p.boxed, p.why = in.anchor, in.memo, in.boxed, in.why
+		in.root.parts = append(in.root.parts, p)
+		if in.scan != nil {
+			lines = len(in.scan.paras)
+		}
+	}
+	var scan boxScan
 	cont.paras = append(cont.paras, p)
 	ix.sec.paras = append(ix.sec.paras, p)
 	tables := 0
@@ -274,18 +540,48 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 			span := func() [2]int {
 				return ix.span(before, inCtrl && ctrlKids == 1, ctrlStart)
 			}
-			skip := false
+			// rest reads to the end of the element. In a text box the reader
+			// looks for text in all of it.
+			rest := func() error {
+				if in == nil {
+					return ix.dec.Skip()
+				}
+				odd := p.inside(in)
+				odd.why = whyInner
+				return ix.list(odd)
+			}
+			if in != nil && isMarker(t.Name.Local) {
+				if err := ix.dec.Skip(); err != nil {
+					return err
+				}
+				continue
+			}
+			if in != nil && hwpx.IsPart(t.Name.Local) {
+				if err := ix.list(p.inside(in).apart()); err != nil {
+					return err
+				}
+				continue
+			}
 			switch t.Name.Local {
 			case "ctrl":
 				if ctrl < 0 {
 					ctrl, ctrlStart, ctrlKids = depth, before, 0
 				}
+			case "p":
+				if in != nil {
+					odd := p.inside(in)
+					odd.why = whyInner
+					if err := ix.para(p.loc, before, t, &container{sc: newScope()}, odd); err != nil {
+						return err
+					}
+					continue
+				}
 			case "fieldEnd":
-				if err := ix.dec.Skip(); err != nil {
+				if err := rest(); err != nil {
 					return err
 				}
 				id := attr(t, "beginIDRef")
-				ix.sec.ends[id] = fieldEnd{p: p, span: span()}
+				p.sc.ends[id] = fieldEnd{p: p, span: span()}
 				p.ends = append(p.ends, id)
 				continue
 			case "run":
@@ -306,8 +602,12 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 			case "t":
 				ts := tslot{start: before, tagEnd: ix.off(), run: cur}
 				ts.self = ix.selfClosing(ts.tagEnd)
-				if err := ix.dec.Skip(); err != nil {
+				has, err := ix.text()
+				if err != nil {
 					return err
+				}
+				if has && in != nil {
+					in.add(p)
 				}
 				ts.end = ix.off()
 				ts.contentEnd = ts.tagEnd
@@ -318,6 +618,12 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 				continue
 			case "tbl":
 				p.hasTable = true
+				if in != nil {
+					if err := ix.list(p.inside(in).apart()); err != nil {
+						return err
+					}
+					continue
+				}
 				tb := &table{loc: fmt.Sprintf("%s/t%d", loc, tables), anchor: p, start: before, tagEnd: ix.off(), sz: [2]int{-1, -1}}
 				if err := ix.table(tb); err != nil {
 					return err
@@ -326,20 +632,34 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 				continue
 			case "fieldBegin":
 				if attr(t, "type") == "MEMO" {
-					text, err := ix.memoText()
-					if err != nil {
+					m := &memo{p: p, id: attr(t, "id")}
+					body := p.inside(in).apart()
+					body.memo = m
+					if err := ix.list(body); err != nil {
 						return err
 					}
-					m := &memo{p: p, id: attr(t, "id"), text: text, span: span()}
+					m.span = span()
+					// The text of a memo in a part left out is not needed.
+					if in == nil || in.scan != nil {
+						sub, err := ix.again(before, ix.off())
+						if err != nil {
+							return err
+						}
+						if m.text, err = sub.memoText(); err != nil {
+							return err
+						}
+					}
 					p.memos = append(p.memos, m)
-					ix.sec.memos[m.id] = m
+					p.sc.memos[m.id] = m
 					continue
 				}
-				f := field{p: p, id: attr(t, "id"), start: -1}
-				if inCtrl && ctrlKids == 1 {
-					f.start = ctrlStart
+				if in == nil {
+					f := field{p: p, id: attr(t, "id"), start: -1}
+					if inCtrl && ctrlKids == 1 {
+						f.start = ctrlStart
+					}
+					ix.sec.fields = append(ix.sec.fields, f)
 				}
-				ix.sec.fields = append(ix.sec.fields, f)
 				if typ := hwpx.ProofType(t); typ != "" {
 					command, err := hwpx.FieldCommand(ix.dec)
 					if err != nil {
@@ -350,36 +670,60 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 						mark: model.NewProofMark(loc, typ, command),
 					}
 					p.proofs = append(p.proofs, m)
-					ix.sec.proofs[m.id] = m
+					p.sc.proofs[m.id] = m
 					continue
 				}
 			case "pic":
 				p.hasPic = true
-				skip = true
-			case "secPr":
-				p.hasSecPr = true
-				skip = true
-			case "drawText", "subList":
-				skip = true
-			case "linesegarray":
-				if depth == 0 {
-					if err := ix.dec.Skip(); err != nil {
+				if in == nil {
+					if err := ix.list(p.inside(nil)); err != nil {
 						return err
 					}
-					p.ls = [2]int{before, ix.off()}
 					continue
 				}
-			}
-			if skip {
-				if err := ix.dec.Skip(); err != nil {
+			case "secPr":
+				p.hasSecPr = true
+				if err := rest(); err != nil {
+					return err
+				}
+				p.oddBox = p.oddBox || bytes.Contains(ix.raw[before:ix.off()], []byte("drawText"))
+				continue
+			case "drawText":
+				var err error
+				if in == nil {
+					err = ix.boxes(p, &scan)
+				} else {
+					err = ix.box(p.inside(in))
+				}
+				if err != nil {
 					return err
 				}
 				continue
+			case "subList":
+				if in == nil {
+					if err := ix.list(p.inside(nil)); err != nil {
+						return err
+					}
+					continue
+				}
+			case "linesegarray":
+				if depth == 0 {
+					if err := rest(); err != nil {
+						return err
+					}
+					p.ls = [2]int{before, ix.off()}
+					p.oddBox = p.oddBox || bytes.Contains(ix.raw[before:ix.off()], []byte("drawText"))
+					continue
+				}
 			}
 			depth++
 		case xml.EndElement:
 			if depth == 0 {
 				p.end = ix.off()
+				if in != nil {
+					p.nested = in.scan != nil && len(in.scan.paras) > lines
+					in.end(p)
+				}
 				return nil
 			}
 			depth--
@@ -412,6 +756,11 @@ func (ix *indexer) table(tb *table) error {
 				if depth == 0 {
 					tb.sz = [2]int{before, ix.off()}
 				}
+			case "caption":
+				if err := ix.list(tb.anchor.inside(nil)); err != nil {
+					return err
+				}
+				continue
 			case "tr":
 				row++
 				col = 0
@@ -460,7 +809,7 @@ func (ix *indexer) cell(tblLoc string, row, col, start int) (*tcell, error) {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "p":
-				if err := ix.para(fmt.Sprintf("%s/p%d", ph, paras), before, t, cont); err != nil {
+				if err := ix.para(fmt.Sprintf("%s/p%d", ph, paras), before, t, cont, nil); err != nil {
 					return nil, err
 				}
 				paras++

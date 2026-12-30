@@ -1,6 +1,7 @@
 package spell
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -194,8 +195,34 @@ func TestSpecLeaves(t *testing.T) {
 	shown := paras("메세지", "메세지", "메세지 , 버젼") // the view joined p2 with p3
 	shown.Blocks[1].Loc += model.BoxSuffix
 	spec, left := Spec(Document(shown, Options{}), d, shown)
-	if len(spec.Ops) != 1 || spec.Ops[0].Loc != "s0/p0" || len(left) != 3 {
+	if len(spec.Ops) != 2 || spec.Ops[0].Loc != "s0/p0" || spec.Ops[1].Loc != "s0/p1#box" || len(left) != 2 {
 		t.Errorf("ops %+v, left %+v", spec.Ops, left)
+	}
+}
+
+// The paragraphs of a text box are corrected with ops for the whole box,
+// whose find stays within one paragraph. A box with a deleted paragraph
+// break is left out: its text runs over the break.
+func TestSpecTextBox(t *testing.T) {
+	d := paras("되서 되서울\n메세지 메세지\n되서")
+	d.Blocks[0].Loc += model.BoxSuffix
+	d.Blocks[0].Kind = model.KindBox
+	spec, left := Spec(Document(d, Options{}), d, d)
+	var got []string
+	for _, op := range spec.Ops {
+		if op.Loc != "s0/p0#box" {
+			t.Errorf("loc %s", op.Loc)
+		}
+		got = append(got, fmt.Sprintf("%s=%s %v", op.Find, *op.With, op.All))
+	}
+	if s := strings.Join(got, ";"); s != "되서 =돼서  false;메세지=메시지 true" || len(left) != 1 || left[0].Start != strings.LastIndex(d.Blocks[0].Text, "되서") {
+		t.Errorf("ops %q, left %+v", s, left)
+	}
+
+	d.Blocks[0].Spans = model.Spans{{Text: "되서 되서울"}, {Text: "\n", Change: model.Deleted}, {Text: "메세지"}}
+	d.Blocks[0].Text = "되서 되서울메세지"
+	if spec, left := Spec(Document(d, Options{}), d, d); len(spec.Ops) != 0 || len(left) != 2 {
+		t.Errorf("joined: ops %+v, left %+v", spec.Ops, left)
 	}
 }
 

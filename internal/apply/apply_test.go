@@ -853,23 +853,10 @@ func TestCellParagraphLocs(t *testing.T) {
 	}
 }
 
-// Text-box text is listed apart from its anchor paragraph and no op takes
-// its location; the anchor's own text stays editable and the box is kept.
-func TestTextBoxReadOnly(t *testing.T) {
+// Text-box text is listed apart from its anchor paragraph; an edit of the
+// anchor's own text keeps the box as it is.
+func TestTextBoxAnchor(t *testing.T) {
 	src := boxDoc(t)
-	for _, op := range []Op{
-		{Op: "replace", Loc: "s0/p11#box", Find: "상자만", With: str("x")},
-		{Op: "set_text", Loc: "s0/p10#box", Text: str("x")},
-		{Op: "insert_after", Loc: "s0/p10/t0/r0/c1#box", Paras: []NewPara{{Text: "x"}}},
-		{Op: "insert_before", Loc: "s0/p10/t0/r0/c0/p2#box", Paras: []NewPara{{Text: "x"}}},
-		{Op: "delete", Loc: "s0/p11#box"},
-		{Op: "image", Loc: "s0/p11#box", Src: "figure.png", WidthMM: 10},
-		{Op: "insert_after", Loc: "s0/p1", Paras: []NewPara{{Text: "x", Like: "s0/p11#box"}}},
-	} {
-		if err := runErr(t, src, false, op); !strings.Contains(err.Error(), "is text-box text, which apply cannot edit") {
-			t.Errorf("%+v: %v", op, err)
-		}
-	}
 	// The box text is not part of the anchor paragraph.
 	if err := runErr(t, src, false, Op{Op: "replace", Loc: "s0/p11", Find: "상자만", With: str("x")}); !strings.Contains(err.Error(), `not found in ""`) {
 		t.Errorf("box text through its anchor: %v", err)
@@ -895,12 +882,12 @@ func TestTextBoxReadOnly(t *testing.T) {
 }
 
 // Every location the reader lists is one apply takes: an edit at it
-// changes that block and no other. Text-box blocks are the exception and
-// are refused.
+// changes that block and no other. For the loc of a text box with several
+// paragraphs that goes for replace only.
 func TestReaderLocsAreApplyLocs(t *testing.T) {
 	src := boxDoc(t)
 	blocks := parse(t, src).Blocks
-	edited, refused := 0, 0
+	edited := 0
 	for _, track := range []bool{false, true} {
 		for _, b := range blocks {
 			op := Op{Op: "set_text", Loc: b.Loc, Text: str("채움")}
@@ -908,13 +895,6 @@ func TestReaderLocsAreApplyLocs(t *testing.T) {
 			if f := strings.Fields(b.Text); len(f) > 0 {
 				op = Op{Op: "replace", Loc: b.Loc, Find: f[0], With: str("바뀜"), All: true}
 				want = strings.ReplaceAll(b.Text, f[0], "바뀜")
-			}
-			if b.Kind == model.KindBox {
-				if err := runErr(t, src, track, op); !strings.Contains(err.Error(), "text-box text") {
-					t.Errorf("track=%v %s: %v", track, b.Loc, err)
-				}
-				refused++
-				continue
 			}
 			res, err := Apply(src, &Spec{Ops: []Op{op}}, Options{Track: track, Author: "Tester", Date: testDate})
 			if err != nil {
@@ -938,8 +918,8 @@ func TestReaderLocsAreApplyLocs(t *testing.T) {
 			}
 		}
 	}
-	if refused != 2*4 || edited != 2*(len(blocks)-4) {
-		t.Errorf("edited %d, refused %d of %d blocks", edited, refused, len(blocks))
+	if edited != 2*len(blocks) {
+		t.Errorf("edited %d of %d blocks", edited, len(blocks))
 	}
 }
 

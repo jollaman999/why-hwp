@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +56,77 @@ func TestSpellSpecApplies(t *testing.T) {
 	before, _ := runOK(t, "text", "-view", "original", fixed)
 	if want := "메세지를 볼때 메세지를 할수있다."; !strings.Contains(before, want) {
 		t.Errorf("original view = %q, want %q", before, want)
+	}
+}
+
+// withTextBox writes the sample to name with a paragraph at its end, s0/p10,
+// that holds a text box with the given paragraphs.
+func withTextBox(t *testing.T, name string, paras ...string) {
+	t.Helper()
+	zr, err := zip.OpenReader(sampleHWPX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	para := func(body string) string {
+		return `<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">` + body + `</hp:run></hp:p>`
+	}
+	var box strings.Builder
+	for _, p := range paras {
+		box.WriteString(para(`<hp:t>` + p + `</hp:t>`))
+	}
+	added := para(`<hp:rect id="900"><hp:drawText><hp:subList>` + box.String() + `</hp:subList></hp:drawText></hp:rect><hp:t/>`)
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for _, f := range zr.File {
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Name == "Contents/section0.xml" {
+			data = bytes.Replace(data, []byte("</hs:sec>"), []byte(added+"</hs:sec>"), 1)
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: f.Method})
+		if err == nil {
+			_, err = w.Write(data)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Errors in a text box are corrected too, and rejecting the corrections
+// brings the text back.
+func TestSpellSpecTextBox(t *testing.T) {
+	dir := t.TempDir()
+	in, fixes, fixed, back := filepath.Join(dir, "in.hwpx"), filepath.Join(dir, "fixes.json"), filepath.Join(dir, "fixed.hwpx"), filepath.Join(dir, "back.hwpx")
+	withTextBox(t, in, "메세지를 볼때", "메세지 되서", "되서울")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"spell", "-spec", fixes, in}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "corrects 4 of 4 errors") {
+		t.Fatalf("exit code = %d (stdout %q, stderr %q)", code, out.String(), errOut.String())
+	}
+	runOK(t, "apply", "-spec", fixes, "-o", fixed, "-author", "tester", "-date", "2026-01-02T03:04:05Z", in)
+	runOK(t, "changes", "-reject", "-o", back, fixed)
+	for name, want := range map[string]string{
+		in:    `메세지를 볼때\n메세지 되서\n되서울`,
+		fixed: `메시지를 볼 때\n메시지 돼서\n되서울`,
+		back:  `메세지를 볼때\n메세지 되서\n되서울`,
+	} {
+		if text, _ := runOK(t, "text", name); !strings.Contains(text, "s0/p10#box\t"+want+"\n") {
+			t.Errorf("%s: text = %q, want %q", filepath.Base(name), text, want)
+		}
 	}
 }
 

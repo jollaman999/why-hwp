@@ -75,6 +75,9 @@ func (o *Op) checkProof() error {
 // field whose type and command name the mark. The text stays as it is, and
 // so does the record of changes.
 func (ed *editor) addProof(o *Op) error {
+	if err := notInBox(o.Loc, "add proofreading marks"); err != nil {
+		return err
+	}
 	p, _, err := ed.resolve(o.Loc)
 	if err != nil {
 		return err
@@ -205,12 +208,12 @@ func (s *section) fieldDeleted(id string) bool {
 // proofreading mark: removing p untracked would leave the other one alone.
 func (p *para) splitsProof() error {
 	for _, m := range p.proofs {
-		if end, ok := p.sec.ends[m.id]; ok && end.p != p && !m.deleted {
+		if end, ok := p.sc.ends[m.id]; ok && end.p != p && !m.deleted {
 			return fmt.Errorf("%s holds the start of a proofreading mark that ends in %s; untracked delete would break it (delete_proof_mark it first)", p.loc, end.p.loc)
 		}
 	}
 	for _, id := range p.ends {
-		if m := p.sec.proofs[id]; m != nil && m.p != p && !m.deleted {
+		if m := p.sc.proofs[id]; m != nil && m.p != p && !m.deleted {
 			return fmt.Errorf("%s holds the end of a proofreading mark of %s; untracked delete would break it (delete_proof_mark it first)", p.loc, m.p.loc)
 		}
 	}
@@ -233,16 +236,47 @@ func (ed *editor) proofOrder() int {
 	return ed.nextProof
 }
 
+// markParas returns the paragraphs whose marks loc names. The bare loc of text
+// boxes takes in all that is in them, as in 'why-hwp info'; any other loc is
+// that of one paragraph. more tells that there are marks in its notes,
+// headers, captions or memos, which info lists there too.
+func (ed *editor) markParas(loc string) (in []*para, more bool, err error) {
+	if strings.HasSuffix(loc, model.BoxSuffix) {
+		box, _, err := ed.boxParas(loc)
+		if err != nil {
+			return nil, false, err
+		}
+		root := box[0]
+		for root.anchor != nil {
+			root = root.anchor
+		}
+		for _, p := range root.parts {
+			if p.boxed {
+				in = append(in, p)
+			}
+		}
+		return in, false, nil
+	}
+	p, _, err := ed.resolve(loc)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, q := range p.parts {
+		more = more || !q.boxed && len(q.proofs) > 0
+	}
+	return []*para{p}, more, nil
+}
+
 // deleteProof removes proofreading marks and leaves the text they cover, as
 // Hancom Office does.
 func (ed *editor) deleteProof(o *Op) error {
 	var in []*para
+	more := false
 	if o.Loc != "" {
-		p, _, err := ed.resolve(o.Loc)
-		if err != nil {
+		var err error
+		if in, more, err = ed.markParas(o.Loc); err != nil {
 			return err
 		}
-		in = append(in, p)
 	} else {
 		for _, s := range ed.secs {
 			in = append(in, s.paras...)
@@ -252,7 +286,7 @@ func (ed *editor) deleteProof(o *Op) error {
 	var all []string
 	for _, p := range in {
 		for _, m := range p.proofs {
-			if m.deleted {
+			if m.deleted || p.gone() {
 				continue
 			}
 			text, err := ed.proofText(m)
@@ -270,11 +304,13 @@ func (ed *editor) deleteProof(o *Op) error {
 	}
 	where := "the document"
 	if o.Loc != "" {
-		where = in[0].loc
+		where = o.Loc
 	}
 	switch {
 	case len(hits) == 0 && len(all) > 0:
 		return fmt.Errorf("%s: no such proofreading mark; its marks: %s", where, strings.Join(all, ", "))
+	case len(hits) == 0 && more:
+		return fmt.Errorf("%s: no such proofreading mark in the text of the paragraph; those in its notes, headers, footers, captions and memos are deleted only by \"all\" without a loc", where)
 	case len(hits) == 0:
 		return fmt.Errorf("%s holds no such proofreading mark (see 'why-hwp info')", where)
 	case len(hits) > 1 && !o.All:
@@ -287,7 +323,7 @@ func (ed *editor) deleteProof(o *Op) error {
 		}
 		e.cut = append(e.cut, m.span)
 		e.dirty = true
-		if end, ok := m.p.sec.ends[m.id]; ok {
+		if end, ok := m.p.sc.ends[m.id]; ok {
 			if e, err = ed.edit(end.p); err != nil {
 				return err
 			}
@@ -303,7 +339,7 @@ func (ed *editor) deleteProof(o *Op) error {
 // proofText returns the text a mark of the input covers in its paragraph.
 func (ed *editor) proofText(m *proof) (string, error) {
 	stop := m.p.end
-	if end, ok := m.p.sec.ends[m.id]; ok && end.p == m.p {
+	if end, ok := m.p.sc.ends[m.id]; ok && end.p == m.p {
 		stop = end.span[0]
 	}
 	var b strings.Builder

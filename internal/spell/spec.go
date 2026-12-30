@@ -12,8 +12,9 @@ import (
 // errors of r, and the errors no operation can correct. stored is the
 // document as read and shown its accepted view, which r was made from.
 //
-// Left out are text boxes, which apply does not edit, and paragraphs the
-// view joined from several, whose loc names only one of them.
+// Left out are paragraphs the view joined from several, whose loc names only
+// one of them, and text boxes with paragraphs joined that way. The operations
+// for a text box name it as a whole, and apply looks in all its paragraphs.
 func Spec(r *Report, stored, shown *model.Document) (*apply.Spec, []Finding) {
 	text := map[string]string{}
 	for _, b := range stored.Blocks {
@@ -22,6 +23,11 @@ func Spec(r *Report, stored, shown *model.Document) (*apply.Spec, []Finding) {
 	joined := map[string]bool{}
 	for _, b := range shown.Blocks {
 		joined[b.Loc] = text[b.Loc] != b.Text
+	}
+	for _, b := range stored.Blocks {
+		if isBox(b.Loc) && breakDeleted(b) {
+			joined[b.Loc] = true
+		}
 	}
 	spec := &apply.Spec{Ops: []apply.Op{}}
 	var left []Finding
@@ -36,7 +42,7 @@ func Spec(r *Report, stored, shown *model.Document) (*apply.Spec, []Finding) {
 		if len(fs) == 0 {
 			continue
 		}
-		if strings.HasSuffix(loc, model.BoxSuffix) || joined[loc] {
+		if joined[loc] {
 			left = append(left, fs...)
 			continue
 		}
@@ -47,7 +53,19 @@ func Spec(r *Report, stored, shown *model.Document) (*apply.Spec, []Finding) {
 	return spec, left
 }
 
-// blockOps corrects the findings fs of one paragraph. Each operation looks
+func isBox(loc string) bool { return strings.HasSuffix(loc, model.BoxSuffix) }
+
+// breakDeleted reports whether a tracked change deletes a line break of b.
+func breakDeleted(b model.Block) bool {
+	for _, s := range b.Spans {
+		if s.Change&model.Deleted != 0 && strings.Contains(s.Text, "\n") {
+			return true
+		}
+	}
+	return false
+}
+
+// blockOps corrects the findings fs of one paragraph or text box. Each operation looks
 // for its text in what the ones before it left, not seeing what they put
 // in, so the text around a finding is added to it until it occurs once.
 func blockOps(loc, s string, fs []Finding) (ops []apply.Op, left []Finding) {
@@ -66,7 +84,9 @@ func blockOps(loc, s string, fs []Finding) (ops []apply.Op, left []Finding) {
 		if done[i] {
 			continue
 		}
-		if !f.Fixed() {
+		// A line break in a text box can be the end of a paragraph, which
+		// replace does not look beyond.
+		if !f.Fixed() || isBox(loc) && strings.Contains(f.Wrong, "\n") {
 			left = append(left, f)
 			continue
 		}
