@@ -58,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "why-hwp: write output: %v\n", err)
 		if code == 0 {
 			code = 1
-			if args[0] == "verify" {
+			if args[0] == "verify" || args[0] == "spell" {
 				code = 2 // 1 is for violations
 			}
 		}
@@ -106,6 +106,7 @@ var commandArgFlags = map[string]argFlags{
 	"info":     {},
 	"inspect":  {},
 	"render":   {paths: []string{"o"}, bools: []string{"force"}},
+	"spell":    {paths: []string{"ignore", "spec"}, bools: []string{"force"}},
 	"svg2png":  {paths: []string{"o"}, bools: []string{"trim"}},
 	"svgcheck": {paths: []string{"regular", "bold"}},
 	"svgfont":  {paths: []string{"regular", "bold", "o"}, bools: []string{"w"}},

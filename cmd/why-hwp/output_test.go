@@ -22,6 +22,7 @@ func TestOutputWriteFailure(t *testing.T) {
 		{[]string{"text", "../../testdata/sample.hwpx"}, 1},
 		{[]string{"info", "../../testdata/sample.hwpx"}, 1},
 		{[]string{"verify", "../../testdata/sample.hwpx"}, 2},
+		{[]string{"spell", "-format", "json", "../../testdata/sample.hwpx"}, 2},
 	} {
 		var stderr bytes.Buffer
 		if got := run(tt.args, fullDisk{}, &stderr); got != tt.want || !strings.Contains(stderr.String(), "no space left") {

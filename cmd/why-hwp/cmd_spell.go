@@ -1,0 +1,146 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/jollaman999/why-hwp/internal/load"
+	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/outfile"
+	"github.com/jollaman999/why-hwp/internal/spell"
+)
+
+func init() {
+	register("spell", "Find common Korean spelling and spacing mistakes", runSpell)
+}
+
+func runSpell(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("spell", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	format := fs.String("format", "plain", "output format: plain or json")
+	view := viewFlag(fs)
+	ignoreName := fs.String("ignore", "", "file of words to leave alone, such as names, one per line (# comments)")
+	specName := fs.String("spec", "", "write the corrections of the errors to this file as a spec for why-hwp apply")
+	force := fs.Bool("force", false, "overwrite an existing -spec file")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: why-hwp spell [-format plain|json] [-view accepted|original|markup] [-ignore words.txt] [-spec fixes.json [-force]] <file>")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "Files may be .hwpx, .hwp, .docx, .md or .txt; md and txt are read one")
+		fmt.Fprintln(stderr, "block per line with locations l1, l2, ... Code in md is skipped.")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "Finds mistakes by fixed rules: wrong forms, spacing the form alone")
+		fmt.Fprintln(stderr, "settles, loanwords, doubled words and marks, brackets without a pair.")
+		fmt.Fprintln(stderr, "It has no dictionary and does not read sentences. It misses much that")
+		fmt.Fprintln(stderr, "the spell checker of Hancom Office finds and does not replace it: no")
+		fmt.Fprintln(stderr, "finding does not mean no mistake.")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "Plain output is one finding per line: <loc><TAB><level><TAB><wrong> →")
+		fmt.Fprintln(stderr, "<right><TAB><reason>. Level error is wrong by the norms; check is often")
+		fmt.Fprintln(stderr, "wrong, or right in some names and fields, and needs a person to decide.")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "-spec takes an .hwpx or .hwp file in the accepted view and holds the")
+		fmt.Fprintln(stderr, "errors only. Text boxes (#box) are left out: apply does not edit them.")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "Exit status: 0 no errors (checks allowed), 1 errors found, 2 usage error")
+		fmt.Fprintln(stderr, "or a file that cannot be read or written.")
+		fmt.Fprintln(stderr)
+		fs.PrintDefaults()
+	}
+	name, code := parseFileArgs(fs, args, format, view)
+	if name == "" {
+		return code
+	}
+	if *specName != "" {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".hwpx", ".hwp":
+		default:
+			fmt.Fprintf(stderr, "why-hwp spell: -spec: apply edits .hwpx and .hwp files only, not %s\n", name)
+			return 2
+		}
+		if model.View(*view) != model.ViewAccepted {
+			fmt.Fprintln(stderr, "why-hwp spell: -spec needs -view accepted, the text apply edits")
+			return 2
+		}
+	}
+	var opt spell.Options
+	if *ignoreName != "" {
+		data, err := os.ReadFile(*ignoreName)
+		if err == nil {
+			opt.Ignore, err = spell.ParseIgnore(data)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "why-hwp spell: -ignore: %v\n", err)
+			return 2
+		}
+	}
+	stored, err := load.Any(name)
+	var unsupported *load.UnsupportedError
+	if errors.As(err, &unsupported) {
+		fmt.Fprintf(stderr, "why-hwp spell: unsupported file type %q (want .hwpx, .hwp, .docx, .md or .txt)\n", unsupported.Ext)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "why-hwp spell: %v\n", err)
+		return 2
+	}
+	shown := stored.InView(model.View(*view))
+	rep := spell.Document(shown, opt)
+	if *specName != "" && !writeSpellSpec(*specName, *force, rep, stored, shown, stderr) {
+		return 2
+	}
+	if *format == "json" {
+		if code := writeJSON(stdout, stderr, rep); code != 0 {
+			return 2
+		}
+	} else {
+		for _, f := range rep.Findings {
+			right := ""
+			if f.Fixed() {
+				right = " → " + oneLine(f.Right)
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s%s\t%s\n", f.Loc, f.Level, oneLine(f.Wrong), right, f.Why)
+		}
+		fmt.Fprintf(stderr, "why-hwp spell: %d errors, %d checks\n", rep.Errors, rep.Checks)
+	}
+	if rep.Errors > 0 {
+		return 1
+	}
+	return 0
+}
+
+// writeSpellSpec writes the spec that corrects the errors of rep to name
+// and tells how many it holds. Without any no file is written, since apply
+// refuses a spec without operations.
+func writeSpellSpec(name string, force bool, rep *spell.Report, stored, shown *model.Document, stderr io.Writer) bool {
+	spec, left := spell.Spec(rep, stored, shown)
+	if len(spec.Ops) > 0 {
+		data, err := json.MarshalIndent(spec, "", "  ")
+		if err == nil {
+			err = outfile.Write(name, append(data, '\n'), force)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "why-hwp spell: -spec: %v\n", err)
+			return false
+		}
+		fmt.Fprintf(stderr, "why-hwp spell: %s: corrects %d of %d errors\n", name, rep.Errors-len(left), rep.Errors)
+	} else {
+		fmt.Fprintf(stderr, "why-hwp spell: %s: not written, nothing for apply to correct\n", name)
+	}
+	for _, f := range left {
+		why := "no text around it that occurs once"
+		switch {
+		case strings.HasSuffix(f.Loc, model.BoxSuffix):
+			why = "apply does not edit text boxes"
+		case !f.Fixed():
+			why = "no correction known"
+		}
+		fmt.Fprintf(stderr, "why-hwp spell: not in %s: %s %s (%s)\n", name, f.Loc, oneLine(f.Wrong), why)
+	}
+	return true
+}
