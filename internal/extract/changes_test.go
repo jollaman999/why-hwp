@@ -132,9 +132,6 @@ func TestChangesMerged(t *testing.T) {
 	if got := sectionTexts(t, res.Data); got != "p0=샘플 사업 계획서|p1=가나" {
 		t.Errorf("accepted: %s", got)
 	}
-	if len(res.Joined) != 1 || res.Joined[0] != "s0/p1" {
-		t.Errorf("Joined = %q", res.Joined)
-	}
 	res, err = Changes(src, ChangeOptions{Action: RejectChanges})
 	if err != nil {
 		t.Fatal(err)

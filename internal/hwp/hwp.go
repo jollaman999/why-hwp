@@ -664,11 +664,11 @@ type memoBody struct {
 
 // block adds the block of one paragraph at loc. The cell blocks of its
 // tables, named under inner, follow it, then a text-box block when it
-// anchors text boxes.
-func (w *walker) block(n *node, loc, inner string, kind model.Kind) {
+// anchors text boxes. next is the paragraph after it in the same list, or nil.
+func (w *walker) block(n, next *node, loc, inner string, kind model.Kind) {
 	bi := len(w.doc.Blocks)
 	w.doc.Blocks = append(w.doc.Blocks, model.Block{Loc: loc, Kind: kind})
-	pr := w.para(n, inner)
+	pr := w.para(n, next, inner)
 	b := &w.doc.Blocks[bi]
 	b.Text = pr.spans.Text(model.ViewAccepted)
 	if pr.spans.Changed() {
@@ -684,6 +684,16 @@ func (w *walker) block(n *node, loc, inner string, kind model.Kind) {
 	}
 }
 
+// nextPara returns the first paragraph of nodes, or nil.
+func nextPara(nodes []*node) *node {
+	for _, n := range nodes {
+		if n.tag == tagParaHeader {
+			return n
+		}
+	}
+	return nil
+}
+
 func (w *walker) section(sec int, roots []*node) {
 	p := 0
 	for i := 0; i < len(roots); i++ {
@@ -692,7 +702,7 @@ func (w *walker) section(sec int, roots []*node) {
 		case tagParaHeader:
 			loc := fmt.Sprintf("s%d/p%d", sec, p)
 			p++
-			w.block(n, loc, loc, model.KindPara)
+			w.block(n, nextPara(roots[i+1:]), loc, loc, model.KindPara)
 			w.memoLists(n.kids)
 		case tagMemoList:
 			i = w.memoList(roots, i)
@@ -796,6 +806,17 @@ type changes struct {
 	steps  []changeStep // the ranges as steps, by start
 	brk    model.Change // change that takes the paragraph break
 	outer  model.Change // change of the object the paragraph is in
+
+	// delEnd tells that a deletion ends at the end of the paragraph and brk
+	// does not say whether it takes the break.
+	delEnd bool
+}
+
+// isMerged reports whether n is a paragraph that lost the break before it:
+// bytes 22-23 of a PARA_HEADER (4.3.1), hp:p merged in HWPX. It is all that
+// says so when the paragraph before has more than one change range.
+func isMerged(n *node) bool {
+	return len(n.data) >= 24 && binary.LittleEndian.Uint16(n.data[22:]) != 0
 }
 
 // changeStep is the change in effect from start up to the next step.
@@ -876,6 +897,14 @@ func paraChanges(n *node) changes {
 	if len(cs.ranges) == 1 && len(n.data) >= 4 && cs.ranges[0].end == binary.LittleEndian.Uint32(n.data)&0x7fffffff {
 		cs.brk = cs.ranges[0].change
 	}
+	if len(n.data) >= 4 && cs.brk&model.Deleted == 0 {
+		for _, r := range cs.ranges {
+			// The paragraph end character is the last one counted.
+			if r.change == model.Deleted && r.end+1 >= binary.LittleEndian.Uint32(n.data)&0x7fffffff {
+				cs.delEnd = true
+			}
+		}
+	}
 	cs.steps = changeSteps(cs.ranges)
 	return cs
 }
@@ -890,9 +919,9 @@ func (cs changes) at(i int) model.Change {
 }
 
 // plainText is the text of one paragraph without its controls, and the
-// change that takes its break. outer is the change of the object the
+// change that takes its break. next is the paragraph after it, or nil. outer is the change of the object the
 // paragraph is in, which covers all of it.
-func plainText(n *node, outer model.Change) (model.Spans, model.Change) {
+func plainText(n, next *node, outer model.Change) (model.Spans, model.Change) {
 	cs := paraChanges(n)
 	cs.outer = outer
 	var t textBuilder
@@ -917,6 +946,9 @@ func plainText(n *node, outer model.Change) (model.Spans, model.Change) {
 		t.char(c, cs.at(i))
 		i++
 	}
+	if cs.delEnd && next != nil && isMerged(next) {
+		cs.brk |= model.Deleted
+	}
 	return t.spans(), cs.brk | outer
 }
 
@@ -931,7 +963,11 @@ func joinLines(paras []*node, outer model.Change) model.Spans {
 			out.Add("\n", brk)
 		}
 		var line model.Spans
-		line, brk = plainText(p, outer)
+		var next *node
+		if i+1 < len(paras) {
+			next = paras[i+1]
+		}
+		line, brk = plainText(p, next, outer)
 		out.Append(line)
 	}
 	return out
@@ -1016,8 +1052,9 @@ type paraResult struct {
 // para returns the text of one paragraph and, apart from it, the text of
 // the text boxes anchored in it, one line per text-box paragraph. Tables
 // in it are added to the document as cell blocks under loc/tN, pictures
-// and memo anchors to the summary.
-func (w *walker) para(n *node, loc string) paraResult {
+// and memo anchors to the summary. next is the paragraph after it in the
+// same list, or nil.
+func (w *walker) para(n, next *node, loc string) paraResult {
 	var ctrls []*node
 	for _, k := range n.kids {
 		if k.tag == tagCtrlHeader {
@@ -1118,6 +1155,9 @@ func (w *walker) para(n *node, loc string) paraResult {
 	for _, o := range proofs {
 		w.proofText(o, t.sp)
 	}
+	if cs.delEnd && next != nil && isMerged(next) {
+		cs.brk |= model.Deleted
+	}
 	brk := cs.brk | w.outer
 	return paraResult{spans: t.spans(), box: box, brk: brk, whole: t.covered() & brk}
 }
@@ -1216,9 +1256,9 @@ func (w *walker) cell(lh *node, paras []*node, tblLoc string) {
 	for i, p := range paras {
 		inner := fmt.Sprintf("%s/p%d", loc, i)
 		if len(paras) == 1 {
-			w.block(p, loc, inner, model.KindCell)
+			w.block(p, nil, loc, inner, model.KindCell)
 		} else {
-			w.block(p, inner, inner, model.KindCell)
+			w.block(p, nextPara(paras[i+1:]), inner, inner, model.KindCell)
 		}
 	}
 }
@@ -1254,7 +1294,7 @@ func (w *walker) shape(ctrl *node, loc string, change model.Change) model.Spans 
 		}
 	}
 	for _, p := range paras {
-		if sp, _ := plainText(p, change); sp.Len() > 0 {
+		if sp, _ := plainText(p, nil, change); sp.Len() > 0 {
 			return joinLines(paras, change)
 		}
 	}

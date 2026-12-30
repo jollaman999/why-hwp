@@ -175,9 +175,6 @@ func runChanges(args []string, stdout, stderr io.Writer) int {
 	if err := outfile.Write(*out, res.Data, *force); err != nil {
 		return fail(1, "%v", err)
 	}
-	if n := len(res.Joined); n > 0 {
-		fmt.Fprintf(stderr, "why-hwp changes: %d paragraphs were joined to the next one as Hancom Office prints them, though 'why-hwp text -view accepted' prints them apart: %s\n", n, strings.Join(res.Joined, ", "))
-	}
 	var done []string
 	if opt.Action != extract.KeepChanges {
 		verb := "accepted"

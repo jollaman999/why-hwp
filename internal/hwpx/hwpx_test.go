@@ -450,6 +450,47 @@ func TestWholeIgnoresLineSegments(t *testing.T) {
 	}
 }
 
+// Hancom Office marks only the next paragraph when a deletion that is not
+// the one range of its paragraph takes the break.
+func TestMergedParagraph(t *testing.T) {
+	first := ht(`<hp:insertBegin Id="1" TcId="1"/>앞<hp:insertEnd Id="1" TcId="1"/>`) +
+		ht(`<hp:deleteBegin Id="2" TcId="2"/>지운<hp:deleteEnd Id="2" TcId="2"/>`)
+	tail := first + ht("뒤")
+	para := func(runs, merged string) string {
+		return `<hp:p merged="` + merged + `"><hp:run>` + runs + `</hp:run></hp:p>`
+	}
+	table := func(paras string) string {
+		return `<hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList>` + paras + `</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/></hp:tc></hp:tr></hp:tbl>`
+	}
+	for _, c := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"merged", para(first, "0") + para(ht("다음"), "1"), []string{"s0/p0 앞다음"}},
+		{"not merged", para(first, "0") + para(ht("다음"), "0"), []string{"s0/p0 앞", "s0/p1 다음"}},
+		{"text after the deletion", para(tail, "0") + para(ht("다음"), "1"), []string{"s0/p0 앞뒤", "s0/p1 다음"}},
+		{"cell", para(table(para(first, "0")+para(ht("다음"), "1")), "0") + para(ht("밖"), "1"), []string{"s0/p0 ", "s0/p0/t0/r0/c0/p0 앞다음", "s0/p1 밖"}},
+		{"text box", para(`<hp:rect><hp:drawText><hp:subList>`+para(first, "0")+para(ht("다음"), "1")+`</hp:subList></hp:drawText></hp:rect>`, "0"),
+			[]string{"s0/p0 ", "s0/p0#box 앞다음"}},
+	} {
+		zr := buildHWPX(t, map[string]string{"Contents/section0.xml": `<hs:sec ` + ns + `>` + c.body + `</hs:sec>`}, []string{"Contents/section0.xml"})
+		doc, err := Parse(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, b := range doc.InView(model.ViewAccepted).Blocks {
+			got = append(got, b.Loc+" "+b.Text)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		if strings.Contains(strings.Join(got, "|"), "지운") {
+			t.Errorf("%s: deleted text shown", c.name)
+		}
+	}
+}
+
 // Tables nested in cells are read to a depth no real document reaches and
 // refused beyond it: the time to read them grew with the cube of the depth.
 func TestNestedTables(t *testing.T) {

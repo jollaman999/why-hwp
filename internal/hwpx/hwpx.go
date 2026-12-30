@@ -371,6 +371,7 @@ func readSection(f *zip.File, sec int, doc *model.Document) error {
 	}
 	defer closer.Close()
 	w := &walker{dec: dec, doc: doc, memos: map[string]int{}}
+	prev := noPara
 	p := 0
 	root := false
 	for {
@@ -400,16 +401,41 @@ func readSection(f *zip.File, sec int, doc *model.Document) error {
 		}
 		loc := fmt.Sprintf("s%d/p%d", sec, p)
 		p++
-		if err := w.block(loc, model.KindPara); err != nil {
+		if err := w.block(se, loc, model.KindPara, &prev); err != nil {
 			return err
 		}
 	}
 }
 
-// block reads one hp:p into a block of its own at loc. The cell blocks of
-// its tables follow it, then a text-box block when it anchors text boxes.
-func (w *walker) block(loc string, kind model.Kind) error {
+// prevPara is what the paragraph before the current one of the same list
+// leaves open: whether a deletion takes its break.
+type prevPara struct {
+	block  int          // index in Blocks, -1 when there is none
+	delEnd bool         // see paraText
+	cover  model.Change // changes that cover all of its content
+}
+
+var noPara = prevPara{block: -1}
+
+// isMerged reports whether p is a paragraph that lost the break before it.
+// Hancom Office writes paraend="1" only for the one range of a paragraph.
+// When there are more, that the next paragraph is merged is all that says the
+// last deletion takes the break; it prints the two as one.
+func isMerged(p xml.StartElement) bool {
+	m := attr(p, "merged")
+	return m == "1" || m == "true"
+}
+
+// block reads the hp:p that se starts into a block of its own at loc. The
+// cell blocks of its tables follow it, then a text-box block when it anchors
+// text boxes. prev is the paragraph before it, and is set to this one.
+func (w *walker) block(se xml.StartElement, loc string, kind model.Kind, prev *prevPara) error {
 	doc := w.doc
+	if prev.delEnd && isMerged(se) {
+		b := &doc.Blocks[prev.block]
+		b.Break |= model.Deleted
+		b.Whole |= prev.cover & model.Deleted
+	}
 	i := len(doc.Blocks)
 	if i >= limits.Blocks {
 		return limits.ErrBlocks
@@ -425,6 +451,7 @@ func (w *walker) block(loc string, kind model.Kind) error {
 		b.Spans = pt.spans
 	}
 	b.Break, b.Whole = pt.brk, pt.whole
+	*prev = prevPara{i, pt.delEnd, pt.cover}
 	if pt.box.Len() > 0 {
 		box := model.Block{Loc: loc + model.BoxSuffix, Kind: model.KindBox, Text: pt.box.Text(model.ViewAccepted)}
 		if pt.box.Changed() {
@@ -451,6 +478,7 @@ type walker struct {
 
 	ins, del int          // open insertion and deletion ranges
 	brk      model.Change // changes that took the current paragraph's break
+	delEnd   bool         // a deletion ended in the current paragraph with no content after it
 	cover    model.Change // changes that cover all content seen in the current paragraph
 
 	params map[string]string // where flatten puts the field's hp:stringParam values; nil when not wanted
@@ -462,6 +490,11 @@ type paraText struct {
 	box   model.Spans  // text of the text boxes anchored in it, one line per paragraph
 	brk   model.Change // change that covers the paragraph break
 	whole model.Change // change that covers the whole paragraph, break included
+	cover model.Change // change that covers all of its content
+
+	// delEnd tells that a deletion ends at the end of the paragraph and
+	// nothing in the paragraph says whether it takes the break.
+	delEnd bool
 }
 
 // change returns the change in effect at the current position.
@@ -497,6 +530,7 @@ func (w *walker) marker(se xml.StartElement) bool {
 	}
 	if *open > 0 {
 		*open--
+		w.delEnd = w.delEnd || c == model.Deleted
 	}
 	if attr(se, "paraend") == "1" {
 		w.brk |= c
@@ -509,6 +543,7 @@ func (w *walker) marker(se xml.StartElement) bool {
 func (w *walker) content() model.Change {
 	c := w.change()
 	w.cover &= c
+	w.delEnd = false
 	return c
 }
 
@@ -517,8 +552,8 @@ func (w *walker) content() model.Change {
 // cell blocks under loc/tN.
 func (w *walker) para(loc string) (paraText, error) {
 	saveBrk, saveCover := w.brk, w.cover
-	w.brk, w.cover = 0, model.Inserted|model.Deleted
-	defer func() { w.brk, w.cover = saveBrk, saveCover }()
+	w.brk, w.cover, w.delEnd = 0, model.Inserted|model.Deleted, false
+	defer func() { w.brk, w.cover, w.delEnd = saveBrk, saveCover, false }()
 
 	var sp, box model.Spans
 	tables := 0
@@ -621,7 +656,10 @@ func (w *walker) para(loc string) (paraText, error) {
 			if depth == 0 {
 				w.proofEnd(proofs, "", sp)
 				brk := w.brk | w.change()
-				return paraText{spans: sp, box: box, brk: brk, whole: w.cover & brk}, nil
+				return paraText{
+					spans: sp, box: box, brk: brk, whole: w.cover & brk, cover: w.cover,
+					delEnd: w.delEnd && brk&model.Deleted == 0,
+				}, nil
 			}
 			depth--
 		}
@@ -714,7 +752,8 @@ func memoOrigin(params map[string]string) (author, date string) {
 // line per paragraph, ignoring tables and nested lists.
 func (w *walker) flatten() (model.Spans, error) {
 	saveBrk := w.brk
-	defer func() { w.brk = saveBrk }()
+	defer func() { w.brk, w.delEnd = saveBrk, false }()
+	delEnd := false // see paraText, of the last paragraph
 	var out, line model.Spans
 	lines := 0
 	addLine := func(brk model.Change) {
@@ -762,6 +801,10 @@ func (w *walker) flatten() (model.Spans, error) {
 					continue
 				}
 			case "p":
+				if inPara == 0 && delEnd && isMerged(t) {
+					brk |= model.Deleted
+				}
+				w.delEnd = false
 				inPara++
 			}
 			depth++
@@ -777,6 +820,7 @@ func (w *walker) flatten() (model.Spans, error) {
 				inPara--
 				addLine(brk)
 				brk = w.brk | w.change()
+				delEnd = w.delEnd && brk&model.Deleted == 0
 				w.brk = 0
 			}
 		}
@@ -854,6 +898,7 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 	ti, mi, pi := len(doc.Summary.Tables), len(doc.Summary.Memos), len(doc.Summary.Pictures)
 	pri := len(doc.Summary.ProofMarks)
 
+	prev := noPara
 	paras := 0
 	depth := 0
 	for {
@@ -871,7 +916,7 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 			}
 			switch t.Name.Local {
 			case "p":
-				if err := w.block(fmt.Sprintf("%s/p%d", ph, paras), model.KindCell); err != nil {
+				if err := w.block(t, fmt.Sprintf("%s/p%d", ph, paras), model.KindCell, &prev); err != nil {
 					return err
 				}
 				paras++

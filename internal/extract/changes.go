@@ -50,10 +50,6 @@ type ChangeResult struct {
 	Memos   int
 	Left    int // insertions and deletions still tracked
 	History int // document history parts left out
-	// Joined lists the paragraphs that were joined to the next one because
-	// the document marks that one merged="1", though the deletion that
-	// takes the break between them does not say so with paraend="1".
-	Joined []string
 }
 
 // errNothing is returned when there is nothing for Changes to do.
@@ -323,7 +319,6 @@ type changer struct {
 	all    []*textChange
 	lists  [][]*cpara
 	last   *textChange // the deletion that ended last with nothing after it
-	joined []string    // see ChangeResult.Joined, whether taken or not
 	tables []string    // tables taken out
 }
 
@@ -530,12 +525,6 @@ func (c *changer) para(p *cpara, next *node) error {
 		// merged is all that says the last deletion takes the break; it
 		// prints the two as one.
 		takers = append(takers, c.last)
-		if !p.boxed {
-			c.joined = append(c.joined, p.loc)
-		}
-		if c.hidden(c.last) && p.loc != "" {
-			c.res.Joined = append(c.res.Joined, p.loc)
-		}
 	}
 	for _, t := range takers {
 		p.gone = p.gone || c.hidden(t)
@@ -943,9 +932,8 @@ func (c *changer) tidy(run *node) {
 
 // viewMarks is what the text reader does not tell about a package.
 type viewMarks struct {
-	joined map[string]bool // paragraphs shown as one with the next
-	tables []string        // tables taken out
-	shapes int             // tracked shape changes
+	tables []string // tables taken out
+	shapes int      // tracked shape changes
 }
 
 func countShapes(root *node) int {
@@ -960,12 +948,6 @@ func countShapes(root *node) int {
 }
 
 func (v *viewMarks) add(c *changer) {
-	if v.joined == nil {
-		v.joined = map[string]bool{}
-	}
-	for _, l := range c.joined {
-		v.joined[l] = true
-	}
 	v.tables = append(v.tables, c.tables...)
 }
 
@@ -1058,18 +1040,12 @@ type viewLine struct{ loc, text string }
 
 // viewText returns the paragraphs of a package in a view, without those of
 // the tables taken out, the text of its text boxes, and the number of
-// tracked changes. The boxes come as one text without line breaks: the
-// reader does not join the paragraphs of a box, and the boxes of joined
-// paragraphs move into one.
+// tracked changes. The boxes come as one text without line breaks,
+// as the boxes of joined paragraphs move into one.
 func viewText(zr *zip.Reader, v model.View, m viewMarks) ([]viewLine, string, int, error) {
 	d, err := hwpx.Parse(zr)
 	if err != nil {
 		return nil, "", 0, err
-	}
-	for i := range d.Blocks {
-		if b := &d.Blocks[i]; m.joined[b.Loc] {
-			b.Break |= model.Deleted
-		}
 	}
 	var out []viewLine
 	var boxes strings.Builder

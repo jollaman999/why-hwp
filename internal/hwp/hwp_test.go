@@ -181,13 +181,13 @@ func TestParaText(t *testing.T) {
 		{record: record{tag: tagCtrlHeader, level: 1, data: field}},
 	}}
 	w := &walker{doc: &model.Document{}}
-	if got := w.para(para, "s0/p0"); got.spans.Text(model.ViewAccepted) != "A\tB\nC- DE\U0001F600" || got.box != nil || got.spans.Changed() {
+	if got := w.para(para, nil, "s0/p0"); got.spans.Text(model.ViewAccepted) != "A\tB\nC- DE\U0001F600" || got.box != nil || got.spans.Changed() {
 		t.Errorf("para = %+v", got)
 	}
 	if len(w.memoAnchors) != 1 || w.memoAnchors[0].num != 7 || w.doc.Summary.Memos[0].Loc != "s0/p0" {
 		t.Errorf("memo anchors = %+v, memos = %+v", w.memoAnchors, w.doc.Summary.Memos)
 	}
-	if got, brk := plainText(para, 0); got.Text(model.ViewMarkup) != "A\tB\nC- DE\U0001F600" || brk != 0 {
+	if got, brk := plainText(para, nil, 0); got.Text(model.ViewMarkup) != "A\tB\nC- DE\U0001F600" || brk != 0 {
 		t.Errorf("plainText = %q, %v", got.Text(model.ViewMarkup), brk)
 	}
 }
@@ -594,5 +594,45 @@ func TestStreamLongerThanFile(t *testing.T) {
 	binary.LittleEndian.PutUint32(b[i+120:], 0x7fffffff)
 	if _, err := Parse(bytes.NewReader(b)); err == nil || !strings.Contains(err.Error(), "do not fit in the file") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A paragraph with more than one change range does not say that the last
+// deletion takes the break; the next paragraph, marked merged, does.
+func TestMergedParagraph(t *testing.T) {
+	merged := func(n *node) *node {
+		n.data = append(n.data[:4:4], make([]byte, 20)...)
+		n.data[22] = 1
+		return n
+	}
+	two := [][3]uint32{{rangeInsert, 0, 1}, {rangeDelete, 1, 3}}
+	for _, c := range []struct {
+		name  string
+		first *node
+		next  *node
+		want  []string
+	}{
+		{"merged", trackedPara(units("AB"), two), merged(trackedPara(units("C"), nil)), []string{"s0/p0 AC"}},
+		{"range ends before the paragraph end", trackedPara(units("AB"), [][3]uint32{{rangeInsert, 0, 1}, {rangeDelete, 1, 2}}), merged(trackedPara(units("C"), nil)), []string{"s0/p0 AC"}},
+		{"not merged", trackedPara(units("AB"), two), trackedPara(units("C"), nil), []string{"s0/p0 A", "s0/p1 C"}},
+		{"text after the deletion", trackedPara(units("AB"), [][3]uint32{{rangeInsert, 1, 2}, {rangeDelete, 0, 1}}), merged(trackedPara(units("C"), nil)), []string{"s0/p0 B", "s0/p1 C"}},
+		{"no deletion", trackedPara(units("AB"), nil), merged(trackedPara(units("C"), [][3]uint32{{rangeInsert, 0, 1}})), []string{"s0/p0 AB", "s0/p1 C"}},
+	} {
+		w := &walker{doc: &model.Document{}}
+		w.section(0, []*node{c.first, c.next})
+		var got []string
+		for _, b := range w.doc.InView(model.ViewAccepted).Blocks {
+			got = append(got, b.Loc+" "+b.Text)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		if n := len(w.doc.InView(model.ViewOriginal).Blocks); n != 2 {
+			t.Errorf("%s: %d blocks in the original view, want 2", c.name, n)
+		}
+	}
+	box := joinLines([]*node{trackedPara(units("AB"), two), merged(trackedPara(units("C"), nil))}, 0)
+	if got := box.Text(model.ViewAccepted); got != "AC" {
+		t.Errorf("text box: %q", got)
 	}
 }
