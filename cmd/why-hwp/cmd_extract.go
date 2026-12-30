@@ -14,6 +14,7 @@ import (
 
 	"github.com/jollaman999/why-hwp/internal/engine"
 	"github.com/jollaman999/why-hwp/internal/extract"
+	"github.com/jollaman999/why-hwp/internal/outfile"
 )
 
 func init() {
@@ -152,7 +153,7 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, "%s: %v", in, err)
 	}
-	if err := writeFileAtomic(*out, res.Data); err != nil {
+	if err := outfile.Write(*out, res.Data, *force); err != nil {
 		return fail(1, "%v", err)
 	}
 	fmt.Fprintf(stdout, "%s: %d of %d pages, %d sections, %d paragraphs, %d tables cut (%d rows removed), %d cell paragraphs removed",

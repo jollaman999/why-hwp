@@ -20,6 +20,7 @@ import (
 	"github.com/jollaman999/why-hwp/internal/hwp"
 	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/outfile"
 )
 
 func init() {
@@ -195,26 +196,20 @@ func copyOut(src, dst string, force bool) (int64, string, error) {
 		return 0, "", err
 	}
 	defer r.Close()
-	flag := os.O_WRONLY | os.O_CREATE | os.O_EXCL
-	if force {
-		flag = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	}
-	w, err := os.OpenFile(dst, flag, 0o644)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return 0, "", fmt.Errorf("%s: already exists (use -force to overwrite)", dst)
-		}
-		return 0, "", err
-	}
 	h := md5.New()
-	n, err := io.Copy(io.MultiWriter(w, h), r)
-	if cerr := w.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	n := &counter{}
+	if err := outfile.Copy(dst, io.TeeReader(r, io.MultiWriter(h, n)), force); err != nil {
 		return 0, "", err
 	}
-	return n, hex.EncodeToString(h.Sum(nil)), nil
+	return n.n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// counter counts the bytes written to it.
+type counter struct{ n int64 }
+
+func (c *counter) Write(b []byte) (int, error) {
+	c.n += int64(len(b))
+	return len(b), nil
 }
 
 // trackChangeCount returns the number of tracked changes in the HWP or HWPX

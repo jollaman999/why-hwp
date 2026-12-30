@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jollaman999/why-hwp/internal/outfile"
 	"github.com/jollaman999/why-hwp/internal/svg2png"
 )
 
@@ -106,7 +107,7 @@ func runSVG2PNG(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "why-hwp svg2png: %v\n", err)
 		return 1
 	}
-	if err := os.WriteFile(dst, res.PNG, 0o644); err != nil {
+	if err := outfile.Write(dst, res.PNG, true); err != nil {
 		fmt.Fprintf(stderr, "why-hwp svg2png: %v\n", err)
 		return 1
 	}

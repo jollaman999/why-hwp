@@ -8,6 +8,7 @@ import (
 	"runtime"
 
 	"github.com/jollaman999/why-hwp/internal/engine"
+	"github.com/jollaman999/why-hwp/internal/outfile"
 	"github.com/jollaman999/why-hwp/internal/svgtool"
 )
 
@@ -126,7 +127,7 @@ func runSVGFont(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "why-hwp svgfont: %s: %v\n", in, err)
 		return 1
 	}
-	if err := os.WriteFile(dst, res, 0o644); err != nil {
+	if err := outfile.Write(dst, res, true); err != nil {
 		fmt.Fprintf(stderr, "why-hwp svgfont: %v\n", err)
 		return 1
 	}

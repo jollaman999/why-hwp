@@ -20,6 +20,7 @@ import (
 	"github.com/jollaman999/why-hwp/internal/hwp"
 	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/outfile"
 )
 
 func init() {
@@ -175,7 +176,7 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if err := editTrackChangeLoss(orig.Summary.TrackChanges, added, edited.Summary.TrackChanges, converted); err != nil {
 		return fail(1, "%s: %v", in, err)
 	}
-	if err := writeFileAtomic(*out, res.Data); err != nil {
+	if err := outfile.Write(*out, res.Data, *force); err != nil {
 		return fail(1, "%v", err)
 	}
 	mode := "untracked"
@@ -214,29 +215,6 @@ func samePath(a, b string) (bool, error) {
 		return false, err
 	}
 	return os.SameFile(sa, sb), nil
-}
-
-// writeFileAtomic writes data to a temporary file next to name and renames
-// it into place, so a failed write never leaves a partial document.
-func writeFileAtomic(name string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(name), "."+filepath.Base(name)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), name); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
 }
 
 // editTrackChangeLoss fails when an edited output has fewer tracked changes
