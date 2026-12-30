@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
@@ -34,6 +35,9 @@ func Read(name string) (*model.Document, error) {
 
 // Parse parses an HWPX package that is already open as a zip.
 func Parse(zr *zip.Reader) (*model.Document, error) {
+	if err := limits.CheckZip(zr); err != nil {
+		return nil, err
+	}
 	files := map[string]*zip.File{}
 	for _, f := range zr.File {
 		files[f.Name] = f
@@ -121,14 +125,13 @@ func readPackage(files map[string]*zip.File) (*pkgInfo, error) {
 		closer.Close()
 	}
 
-	byID := map[string]item{}
-	for _, it := range items {
-		byID[it.id] = it
+	refs := make([]ItemRef, len(items))
+	for i, it := range items {
+		refs[i] = ItemRef{it.id, it.href}
 	}
-	for _, id := range spine {
-		if it, ok := byID[id]; ok && isSection(it.href) {
-			pkg.sections = append(pkg.sections, it.href)
-		}
+	var err error
+	if pkg.sections, err = SectionParts(refs, spine); err != nil {
+		return nil, fmt.Errorf("Contents/content.hpf: %w", err)
 	}
 	if len(pkg.sections) == 0 {
 		for name := range files {
@@ -164,6 +167,36 @@ func readPackage(files map[string]*zip.File) (*pkgInfo, error) {
 		pkg.binData = append(pkg.binData, model.BinItem{Path: name, Size: int64(files[name].UncompressedSize64)})
 	}
 	return &pkg, nil
+}
+
+// ItemRef is the id and href of one opf:item of the manifest.
+type ItemRef struct{ ID, Href string }
+
+// SectionParts returns the section parts in the order of the spine, a list of
+// item ids. A section the spine names again is read once, as the built-in
+// engine reads it. Two items that share the id of a section but not its href
+// are an error: another reader may take the other one and show different text.
+func SectionParts(items []ItemRef, spine []string) ([]string, error) {
+	href := map[string]string{}
+	twice := map[string]bool{}
+	for _, it := range items {
+		if h, ok := href[it.ID]; ok && h != it.Href && (isSection(h) || isSection(it.Href)) {
+			twice[it.ID] = true
+		}
+		href[it.ID] = it.Href
+	}
+	var secs []string
+	seen := map[string]bool{}
+	for _, id := range spine {
+		if twice[id] {
+			return nil, fmt.Errorf("item id %q names more than one section", id)
+		}
+		if h, ok := href[id]; ok && isSection(h) && !seen[h] {
+			seen[h] = true
+			secs = append(secs, h)
+		}
+	}
+	return secs, nil
 }
 
 func isSection(name string) bool {
@@ -215,7 +248,7 @@ func readHeader(f *zip.File, sum *model.Summary) error {
 // changeMarks counts the tracked insertions and deletions of one section
 // as ChangeMarks does.
 func changeMarks(f *zip.File) (int, error) {
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return 0, err
 	}
@@ -233,17 +266,15 @@ func changeMarks(f *zip.File) (int, error) {
 func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 	dec := xml.NewDecoder(r)
 	type mark struct{ kind, id string }
-	open := map[mark]bool{} // open ranges, true once they cover something
+	// Open ranges by the number of the last thing seen before them. One covers
+	// something once a later thing has been seen.
+	open := map[mark]int{}
+	things := 0
 	tcOf := map[mark]string{}
 	n, inText := 0, 0
 	count := func(m mark) {
 		if tc == nil || tc[tcOf[m]] {
 			n++
-		}
-	}
-	covered := func() {
-		for m := range open {
-			open[m] = true
 		}
 	}
 	for {
@@ -265,12 +296,12 @@ func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 				if _, ok := open[m]; ok {
 					count(m)
 				}
-				open[m] = false
+				open[m] = things
 				tcOf[m] = attr(t, "TcId")
 			case "insertEnd", "deleteEnd":
 				m := mark{strings.TrimSuffix(t.Name.Local, "End"), attr(t, "Id")}
-				if c, ok := open[m]; ok {
-					if c || attr(t, "paraend") == "1" {
+				if at, ok := open[m]; ok {
+					if things > at || attr(t, "paraend") == "1" {
 						count(m)
 					}
 					delete(open, m)
@@ -279,7 +310,7 @@ func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 				inText++
 			case "run":
 			default:
-				covered()
+				things++
 			}
 		case xml.EndElement:
 			if t.Name.Local == "t" && inText > 0 {
@@ -287,7 +318,7 @@ func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 			}
 		case xml.CharData:
 			if inText > 0 && len(t) > 0 {
-				covered()
+				things++
 			}
 		}
 	}
@@ -335,6 +366,9 @@ func readSection(f *zip.File, sec int, doc *model.Document) error {
 func (w *walker) block(loc string, kind model.Kind) error {
 	doc := w.doc
 	i := len(doc.Blocks)
+	if i >= limits.Blocks {
+		return limits.ErrBlocks
+	}
 	doc.Blocks = append(doc.Blocks, model.Block{Loc: loc, Kind: kind})
 	pt, err := w.para(loc)
 	if err != nil {
@@ -773,7 +807,7 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 }
 
 func openXML(f *zip.File) (*xmldepth.Decoder, io.Closer, error) {
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return nil, nil, err
 	}

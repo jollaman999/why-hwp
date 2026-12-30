@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
@@ -419,5 +420,34 @@ func TestNestedTables(t *testing.T) {
 	}
 	if _, err := Parse(doc(2000)); !errors.Is(err, xmldepth.ErrTooDeep) {
 		t.Errorf("2000 nested tables: %v, want ErrTooDeep", err)
+	}
+}
+
+func TestSectionParts(t *testing.T) {
+	const s0, s1 = "Contents/section0.xml", "Contents/section1.xml"
+	for _, tc := range []struct {
+		name  string
+		items []ItemRef
+		spine []string
+		want  string // "" for an error
+	}{
+		{"in spine order", []ItemRef{{"a", s0}, {"b", s1}, {"h", "Contents/header.xml"}}, []string{"h", "b", "a"}, s1 + " " + s0},
+		{"named again", []ItemRef{{"a", s0}, {"b", s1}, {"c", s0}}, []string{"a", "a", "b", "c"}, s0 + " " + s1},
+		{"same item twice", []ItemRef{{"a", s0}, {"a", s0}}, []string{"a"}, s0},
+		{"one id, two sections", []ItemRef{{"a", s0}, {"a", s1}}, []string{"a"}, ""},
+		{"one id, two pictures", []ItemRef{{"a", s0}, {"i", "BinData/1.png"}, {"i", "BinData/2.png"}}, []string{"a"}, s0},
+	} {
+		got, err := SectionParts(tc.items, tc.spine)
+		if (err != nil) != (tc.want == "") || strings.Join(got, " ") != tc.want {
+			t.Errorf("%s: %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+func TestTooManyParagraphs(t *testing.T) {
+	body := `<hs:sec ` + ns + `>` + strings.Repeat(`<hp:p/>`, limits.Blocks+1) + `</hs:sec>`
+	_, err := Parse(buildHWPX(t, map[string]string{"Contents/section0.xml": body}, []string{"Contents/section0.xml"}))
+	if !errors.Is(err, limits.ErrTooLarge) {
+		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
 }

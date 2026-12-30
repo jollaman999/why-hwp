@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jollaman999/why-hwp/internal/hwpx"
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
@@ -58,6 +59,9 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 	}
 	zr, err := zip.NewReader(bytes.NewReader(src), int64(len(src)))
 	if err != nil {
+		return nil, err
+	}
+	if err := limits.CheckZip(zr); err != nil {
 		return nil, err
 	}
 	ed := &editor{opt: opt, files: map[string]*zip.File{}, parts: map[string][]byte{}}
@@ -147,7 +151,7 @@ func (ed *editor) read(name string) ([]byte, error) {
 	if f == nil {
 		return nil, fmt.Errorf("%s: missing", name)
 	}
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -235,7 +239,7 @@ func (ed *editor) load() error {
 // item id, the same way the hwpx reader picks sections.
 func manifest(hpf []byte) ([]string, []string, error) {
 	dec := xml.NewDecoder(bytes.NewReader(hpf))
-	href := map[string]string{}
+	var items []hwpx.ItemRef
 	var ids, spine []string
 	for {
 		tok, err := dec.Token()
@@ -253,18 +257,13 @@ func manifest(hpf []byte) ([]string, []string, error) {
 		case "item":
 			id := attr(se, "id")
 			ids = append(ids, id)
-			href[id] = attr(se, "href")
+			items = append(items, hwpx.ItemRef{ID: id, Href: attr(se, "href")})
 		case "itemref":
 			spine = append(spine, attr(se, "idref"))
 		}
 	}
-	var secs []string
-	for _, id := range spine {
-		if h, ok := href[id]; ok && isSection(h) {
-			secs = append(secs, h)
-		}
-	}
-	return secs, ids, nil
+	secs, err := hwpx.SectionParts(items, spine)
+	return secs, ids, err
 }
 
 func isSection(name string) bool {

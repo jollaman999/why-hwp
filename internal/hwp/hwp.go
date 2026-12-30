@@ -20,12 +20,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/richardlehane/mscfb"
 )
@@ -110,12 +112,26 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: not an OLE compound file (%v)", ErrNotHWP, err)
 	}
+	// The streams of a sound file do not share sectors, so together they are
+	// no longer than the file. A damaged chain that runs in a circle is.
+	left := int64(limits.Total)
+	if s, ok := ra.(interface{ Stat() (fs.FileInfo, error) }); ok {
+		if st, err := s.Stat(); err == nil {
+			left = st.Size()
+		}
+	} else if s, ok := ra.(interface{ Size() int64 }); ok {
+		left = s.Size()
+	}
 	streams := map[string][]byte{}
 	for e, err := cf.Next(); err == nil; e, err = cf.Next() {
 		if e.FileInfo().IsDir() {
 			continue
 		}
-		b, err := io.ReadAll(e)
+		if e.Size > left {
+			return nil, fmt.Errorf("damaged file: stream %s: %d bytes do not fit in the file", e.Name, e.Size)
+		}
+		left -= e.Size
+		b, err := limits.ReadAll(e, e.Size)
 		if err != nil {
 			return nil, fmt.Errorf("damaged file: read stream %s: %w", e.Name, err)
 		}
@@ -144,7 +160,8 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 	sum := &doc.Summary
 	sum.Format = "hwp"
 
-	info, err := stream(streams, "DocInfo", compressed)
+	text := int64(limits.Total) // what the text streams may still inflate to
+	info, err := stream(streams, "DocInfo", compressed, &text)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +180,7 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 	sum.Sections = len(sections)
 	w := &walker{doc: doc}
 	for i, name := range sections {
-		data, err := sectionStream(streams, name, compressed)
+		data, err := sectionStream(streams, name, compressed, &text)
 		if err != nil {
 			return nil, err
 		}
@@ -187,8 +204,8 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 }
 
 // stream returns the contents of the named stream, inflated when the
-// document is compressed.
-func stream(streams map[string][]byte, name string, compressed bool) ([]byte, error) {
+// document is compressed, and takes its size off left.
+func stream(streams map[string][]byte, name string, compressed bool, left *int64) ([]byte, error) {
 	b, ok := streams[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: missing stream %s", ErrNotHWP, name)
@@ -196,10 +213,11 @@ func stream(streams map[string][]byte, name string, compressed bool) ([]byte, er
 	if !compressed {
 		return b, nil
 	}
-	out, err := io.ReadAll(flate.NewReader(bytes.NewReader(b)))
+	out, err := limits.ReadAll(flate.NewReader(bytes.NewReader(b)), min(*left, limits.Part))
 	if err != nil {
 		return nil, fmt.Errorf("%s: inflate: %w", name, err)
 	}
+	*left -= int64(len(out))
 	return out, nil
 }
 
@@ -208,15 +226,15 @@ func stream(streams map[string][]byte, name string, compressed bool) ([]byte, er
 // included, in ViewText/SectionN, while BodyText has it as shown. HWPX
 // has the history, so the ViewText copy is read when it holds paragraph
 // records. rhwp, which converts HWP to HWPX, reads it the same way.
-func sectionStream(streams map[string][]byte, name string, compressed bool) ([]byte, error) {
+func sectionStream(streams map[string][]byte, name string, compressed bool, left *int64) ([]byte, error) {
 	view := "ViewText/" + strings.TrimPrefix(name, "BodyText/")
 	if _, ok := streams[view]; ok {
-		if b, err := stream(streams, view, compressed); err == nil && len(b) >= 4 &&
+		if b, err := stream(streams, view, compressed, left); err == nil && len(b) >= 4 &&
 			int(binary.LittleEndian.Uint32(b)&0x3ff) == tagParaHeader {
 			return b, nil
 		}
 	}
-	return stream(streams, name, compressed)
+	return stream(streams, name, compressed, left)
 }
 
 // sectionNames lists BodyText/SectionN streams in section order.
@@ -272,6 +290,9 @@ func readRecords(b []byte) ([]record, error) {
 		if size < 0 || size > len(b)-off {
 			return nil, fmt.Errorf("record at offset %d: size %d runs past the stream", off, size)
 		}
+		if len(recs) >= limits.Records {
+			return nil, fmt.Errorf("%w: over %d records", limits.ErrTooLarge, limits.Records)
+		}
 		recs = append(recs, record{tag: int(h & 0x3ff), level: int(h >> 10 & 0x3ff), data: b[off : off+size]})
 		off += size
 	}
@@ -303,6 +324,7 @@ func buildTree(recs []record) []*node {
 }
 
 func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum *model.Summary) error {
+	bins := newBinStreams(streams)
 	for _, r := range recs {
 		switch r.tag {
 		case tagCharShape:
@@ -316,7 +338,7 @@ func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum 
 			}
 			sum.Styles = append(sum.Styles, st)
 		case tagBinData:
-			bi, err := parseBinData(r.data, len(sum.BinData)+1, streams, compressed)
+			bi, err := parseBinData(r.data, len(sum.BinData)+1, bins, compressed)
 			if err != nil {
 				return err
 			}
@@ -370,10 +392,48 @@ func parseStyle(b []byte, id int) (model.Style, error) {
 	return model.Style{ID: strconv.Itoa(id), Type: typ, Name: name, EngName: eng}, nil
 }
 
+// binStreams looks up embedded files and their sizes. Many records may name
+// one stream, which is inflated once.
+type binStreams struct {
+	streams  map[string][]byte
+	names    map[string]string // by lower-case name
+	inflated map[string]int64
+	left     int64 // bytes that may still be inflated to count them
+}
+
+func newBinStreams(streams map[string][]byte) *binStreams {
+	bs := &binStreams{streams: streams, names: map[string]string{}, inflated: map[string]int64{}, left: 8 * limits.Part}
+	for name := range streams {
+		bs.names[strings.ToLower(name)] = name
+	}
+	return bs
+}
+
+// size returns the size of the embedded file name. For a compressed one that
+// cannot be inflated, or is too large to, it is the size as stored.
+func (bs *binStreams) size(name string, compressed bool) int64 {
+	data := bs.streams[name]
+	if !compressed {
+		return int64(len(data))
+	}
+	if n, ok := bs.inflated[name]; ok {
+		return n
+	}
+	size := int64(len(data))
+	most := min(bs.left, limits.Part)
+	n, err := io.Copy(io.Discard, io.LimitReader(flate.NewReader(bytes.NewReader(data)), most+1))
+	bs.left = max(bs.left-n, 0)
+	if err == nil && n <= most {
+		size = n
+	}
+	bs.inflated[name] = size
+	return size
+}
+
 // parseBinData reads HWPTAG_BIN_DATA (4.2.3, tables 17 and 18). Embedded
 // items live in BinData/BINxxxx.ext with a hexadecimal storage id. The ID
 // reported is the 1-based item index that pictures refer to.
-func parseBinData(b []byte, idx int, streams map[string][]byte, compressed bool) (model.BinItem, error) {
+func parseBinData(b []byte, idx int, bins *binStreams, compressed bool) (model.BinItem, error) {
 	rd := &reader{b: b}
 	prop := rd.u16()
 	bi := model.BinItem{ID: strconv.Itoa(idx)}
@@ -395,20 +455,12 @@ func parseBinData(b []byte, idx int, streams map[string][]byte, compressed bool)
 			break
 		}
 		want := fmt.Sprintf("BinData/BIN%04X.%s", storage, ext)
-		for name, data := range streams {
-			if !strings.EqualFold(name, want) {
-				continue
-			}
+		if name, ok := bins.names[strings.ToLower(want)]; ok {
 			bi.Path = name
-			bi.Size = int64(len(data))
 			// Bits 4-5: 0 follows the document default, 0x10 always
 			// compressed, 0x20 never compressed.
-			if c := prop & 0x30; c == 0x10 || (c == 0 && compressed) {
-				if n, err := io.Copy(io.Discard, flate.NewReader(bytes.NewReader(data))); err == nil {
-					bi.Size = n
-				}
-			}
-			break
+			c := prop & 0x30
+			bi.Size = bins.size(name, c == 0x10 || (c == 0 && compressed))
 		}
 		if bi.Path == "" {
 			bi.Path = want
@@ -657,8 +709,53 @@ type trackRange struct {
 // changes are the tracked insertions and deletions of one paragraph.
 type changes struct {
 	ranges []trackRange
+	steps  []changeStep // the ranges as steps, by start
 	brk    model.Change // change that takes the paragraph break
 	outer  model.Change // change of the object the paragraph is in
+}
+
+// changeStep is the change in effect from start up to the next step.
+type changeStep struct {
+	start  uint32
+	change model.Change
+}
+
+// changeSteps turns ranges, which may overlap, into steps.
+func changeSteps(ranges []trackRange) []changeStep {
+	type edge struct {
+		at       uint32
+		ins, del int
+	}
+	edges := make([]edge, 0, 2*len(ranges))
+	for _, r := range ranges {
+		e := edge{at: r.start}
+		if r.change&model.Inserted != 0 {
+			e.ins = 1
+		}
+		if r.change&model.Deleted != 0 {
+			e.del = 1
+		}
+		edges = append(edges, e, edge{r.end, -e.ins, -e.del})
+	}
+	sort.Slice(edges, func(i, j int) bool { return edges[i].at < edges[j].at })
+	var steps []changeStep
+	ins, del := 0, 0
+	for i, e := range edges {
+		ins += e.ins
+		del += e.del
+		if i+1 < len(edges) && edges[i+1].at == e.at {
+			continue
+		}
+		var c model.Change
+		if ins > 0 {
+			c |= model.Inserted
+		}
+		if del > 0 {
+			c |= model.Deleted
+		}
+		steps = append(steps, changeStep{e.at, c})
+	}
+	return steps
 }
 
 // paraChanges reads the insertion (kind 0x10) and deletion (kind 0x11)
@@ -694,18 +791,17 @@ func paraChanges(n *node) changes {
 	if len(cs.ranges) == 1 && len(n.data) >= 4 && cs.ranges[0].end == binary.LittleEndian.Uint32(n.data)&0x7fffffff {
 		cs.brk = cs.ranges[0].change
 	}
+	cs.steps = changeSteps(cs.ranges)
 	return cs
 }
 
 // at returns the change of the code unit at position i.
 func (cs changes) at(i int) model.Change {
-	c := cs.outer
-	for _, r := range cs.ranges {
-		if uint32(i) >= r.start && uint32(i) < r.end {
-			c |= r.change
-		}
+	k := sort.Search(len(cs.steps), func(k int) bool { return cs.steps[k].start > uint32(i) })
+	if k == 0 {
+		return cs.outer
 	}
-	return c
+	return cs.outer | cs.steps[k-1].change
 }
 
 // plainText is the text of one paragraph without its controls, and the

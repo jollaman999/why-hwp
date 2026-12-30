@@ -2,13 +2,17 @@ package hwp
 
 import (
 	"bytes"
+	"compress/flate"
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jollaman999/why-hwp/internal/hwpx"
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
@@ -443,9 +447,100 @@ func TestSectionStream(t *testing.T) {
 		{"no view text", map[string][]byte{"BodyText/Section0": body}, body},
 		{"not paragraphs", map[string][]byte{"BodyText/Section0": body, "ViewText/Section0": {1, 2, 3, 4, 5}}, body},
 	} {
-		got, err := sectionStream(tc.streams, "BodyText/Section0", false)
+		left := int64(1 << 20)
+		got, err := sectionStream(tc.streams, "BodyText/Section0", false, &left)
 		if err != nil || !bytes.Equal(got, tc.want) {
 			t.Errorf("%s: got % x, %v, want % x", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+// The change at a position is the union of the ranges over it.
+func TestChangesAt(t *testing.T) {
+	ranges := []trackRange{{5, 9, model.Inserted}, {2, 6, model.Deleted}, {7, 7, model.Deleted}, {8, 12, model.Inserted}, {20, 21, model.Deleted}}
+	cs := changes{ranges: ranges, steps: changeSteps(ranges)}
+	for i := range 25 {
+		var want model.Change
+		for _, r := range ranges {
+			if uint32(i) >= r.start && uint32(i) < r.end {
+				want |= r.change
+			}
+		}
+		if got := cs.at(i); got != want {
+			t.Errorf("at(%d) = %d, want %d", i, got, want)
+		}
+	}
+}
+
+// inflatesTo returns a deflate stream of n zero bytes.
+func inflatesTo(t *testing.T, n int64) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := flate.NewWriter(&buf, flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(w, zeros{}, n); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	clear(b)
+	return len(b), nil
+}
+
+func TestStreamLimit(t *testing.T) {
+	streams := map[string][]byte{"a": inflatesTo(t, 1<<20)}
+	left := int64(3 << 19)
+	if b, err := stream(streams, "a", true, &left); err != nil || len(b) != 1<<20 || left != 1<<19 {
+		t.Fatalf("first read: %d bytes, %v, %d left", len(b), err, left)
+	}
+	if _, err := stream(streams, "a", true, &left); !errors.Is(err, limits.ErrTooLarge) {
+		t.Fatalf("second read: %v, want ErrTooLarge", err)
+	}
+}
+
+// Many records may name one stream; it is inflated once.
+func TestBinStreamSize(t *testing.T) {
+	bs := newBinStreams(map[string][]byte{"BinData/BIN0001.png": inflatesTo(t, 1<<20), "BinData/BIN0002.png": {1, 2, 3}})
+	bs.left = 3 << 19
+	for range 3 {
+		if n := bs.size("BinData/BIN0001.png", true); n != 1<<20 {
+			t.Fatalf("size = %d", n)
+		}
+	}
+	if bs.left != 1<<19 {
+		t.Errorf("%d bytes left, want one inflation taken off", bs.left)
+	}
+	if n := bs.size("BinData/BIN0002.png", true); n != 3 {
+		t.Errorf("size of a stream that does not inflate = %d, want 3", n)
+	}
+}
+
+// A directory entry whose size does not fit in the file, as when its sector
+// chain runs in a circle, is refused before anything is read.
+func TestStreamLongerThanFile(t *testing.T) {
+	b, err := os.ReadFile(sampleHWP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := make([]byte, 0, 32)
+	for _, r := range "FileHeader" {
+		name = append(name, byte(r), 0)
+	}
+	i := bytes.Index(b, name)
+	if i < 0 {
+		t.Fatal("no FileHeader entry")
+	}
+	binary.LittleEndian.PutUint32(b[i+120:], 0x7fffffff)
+	if _, err := Parse(bytes.NewReader(b)); err == nil || !strings.Contains(err.Error(), "do not fit in the file") {
+		t.Errorf("err = %v", err)
 	}
 }

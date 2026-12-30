@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
@@ -238,6 +239,9 @@ func (ix *indexer) memoText() (string, error) {
 }
 
 func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *container) error {
+	if len(ix.sec.paras) >= limits.Blocks {
+		return limits.ErrBlocks
+	}
 	p := &para{
 		sec: ix.sec, loc: loc, cont: cont, start: start, tagEnd: ix.off(),
 		paraPr: attr(se, "paraPrIDRef"), style: attr(se, "styleIDRef"), ls: [2]int{-1, -1},

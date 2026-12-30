@@ -19,6 +19,7 @@ import (
 	"github.com/jollaman999/why-hwp/internal/engine"
 	"github.com/jollaman999/why-hwp/internal/hwp"
 	"github.com/jollaman999/why-hwp/internal/hwpx"
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/jollaman999/why-hwp/internal/outfile"
 )
@@ -307,7 +308,7 @@ func marksOf(pkg []byte, ids []string) (int, error) {
 		if !strings.HasPrefix(f.Name, "Contents/section") || !strings.HasSuffix(f.Name, ".xml") {
 			continue
 		}
-		rc, err := f.Open()
+		rc, err := limits.Open(f)
 		if err != nil {
 			return 0, err
 		}

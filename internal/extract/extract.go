@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jollaman999/why-hwp/internal/hwpx"
+	"github.com/jollaman999/why-hwp/internal/limits"
 )
 
 // Result is the cut document and what was cut.
@@ -771,7 +772,7 @@ func readFile(files map[string]*zip.File, name string) ([]byte, error) {
 	if f == nil {
 		return nil, fmt.Errorf("%s: missing", name)
 	}
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -790,24 +791,18 @@ func sectionNames(hpf []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	href := map[string]string{}
+	var items []hwpx.ItemRef
 	var spine []string
 	root.walk(func(n *node) bool {
 		switch n.name {
 		case "item":
-			href[n.get("id")] = n.get("href")
+			items = append(items, hwpx.ItemRef{ID: n.get("id"), Href: n.get("href")})
 		case "itemref":
 			spine = append(spine, n.get("idref"))
 		}
 		return true
 	})
-	var secs []string
-	for _, id := range spine {
-		if h, ok := href[id]; ok && isSection(h) {
-			secs = append(secs, h)
-		}
-	}
-	return secs, nil
+	return hwpx.SectionParts(items, spine)
 }
 
 func isSection(name string) bool {

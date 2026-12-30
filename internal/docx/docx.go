@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
@@ -41,6 +42,9 @@ func Read(name string) (*model.Document, error) {
 
 // Parse parses a docx package that is already open as a zip.
 func Parse(zr *zip.Reader) (*model.Document, error) {
+	if err := limits.CheckZip(zr); err != nil {
+		return nil, err
+	}
 	files := map[string]*zip.File{}
 	for _, f := range zr.File {
 		files[f.Name] = f
@@ -117,7 +121,7 @@ func readRelsTyped(files map[string]*zip.File, name, typeSuffix string) map[stri
 	if f == nil {
 		return out
 	}
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return out
 	}
@@ -143,7 +147,7 @@ func readRelsTyped(files map[string]*zip.File, name, typeSuffix string) map[stri
 }
 
 func readStyles(f *zip.File, sum *model.Summary) error {
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return err
 	}
@@ -295,7 +299,10 @@ func (w *walker) paragraph(loc string) (paraText, error) {
 
 // block turns the text of one w:p into its block at loc, followed by a
 // text-box block when the paragraph anchors text boxes.
-func (w *walker) block(loc string, kind model.Kind, pt paraText) {
+func (w *walker) block(loc string, kind model.Kind, pt paraText) error {
+	if len(w.doc.Blocks) >= limits.Blocks {
+		return limits.ErrBlocks
+	}
 	b := model.Block{Loc: loc, Kind: kind, Text: pt.spans.Text(model.ViewAccepted), Break: pt.brk, Whole: pt.whole}
 	if pt.spans.Changed() {
 		b.Spans = pt.spans
@@ -308,10 +315,11 @@ func (w *walker) block(loc string, kind model.Kind, pt paraText) {
 		}
 		w.doc.Blocks = append(w.doc.Blocks, box)
 	}
+	return nil
 }
 
 func (w *walker) readBody(f *zip.File) error {
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return err
 	}
@@ -341,7 +349,9 @@ func (w *walker) readBody(f *zip.File) error {
 			if err != nil {
 				return err
 			}
-			w.block(loc, model.KindPara, pt)
+			if err := w.block(loc, model.KindPara, pt); err != nil {
+				return err
+			}
 		case "tbl":
 			loc := fmt.Sprintf("s0/p%d/t0", p)
 			p++
@@ -565,7 +575,9 @@ func (w *walker) cell(tblLoc string, row, col int) (int, error) {
 					}
 					p++
 					blocks = append(blocks, len(w.doc.Blocks))
-					w.block(ploc, model.KindCell, pt)
+					if err := w.block(ploc, model.KindCell, pt); err != nil {
+						return 0, err
+					}
 					continue
 				case "tbl":
 					if err := w.table(fmt.Sprintf("%s/p%d/t0", loc, p)); err != nil {
@@ -594,7 +606,7 @@ func (w *walker) cell(tblLoc string, row, col int) (int, error) {
 }
 
 func (w *walker) readComments(f *zip.File) error {
-	rc, err := f.Open()
+	rc, err := limits.Open(f)
 	if err != nil {
 		return err
 	}
