@@ -50,3 +50,23 @@ func TestProofMarksLost(t *testing.T) {
 		t.Error("empty proof pattern accepted")
 	}
 }
+
+func TestAllowSettledChanges(t *testing.T) {
+	doc := func(n int) *model.Document {
+		return &model.Document{Format: "hwpx", Summary: model.Summary{TrackChanges: n}}
+	}
+	a, err := ParseAllow(strings.NewReader("changes:*\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Check(doc(3), doc(0), Options{Allow: a})
+	if r.Violations != 0 || !strings.Contains(plain(t, r), "trackChanges 3 -> 0  [allowed by -allow]") {
+		t.Errorf("%d violations\n%s", r.Violations, plain(t, r))
+	}
+	if r := Check(doc(3), doc(0), Options{}); r.Violations != 1 {
+		t.Errorf("without the line: %d violations", r.Violations)
+	}
+	if _, err := ParseAllow(strings.NewReader("changes:s0/p1\n")); err == nil {
+		t.Error("changes: with a location accepted")
+	}
+}

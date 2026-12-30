@@ -31,10 +31,13 @@ const (
 // table cell also matches the paragraphs of that cell (cell/pN). Memo
 // patterns, written "memo:" and a pattern, name the locations of original
 // memos that may be gone, and "proof:" patterns those of proofreading marks.
+// The line "changes:*" allows fewer tracked changes, as after accepting or
+// rejecting them.
 type AllowList struct {
 	patterns []string
 	memos    []string
 	proofs   []string
+	changes  bool
 }
 
 // memoPrefix starts an allow-list line that allows memos to be gone.
@@ -42,6 +45,10 @@ const memoPrefix = "memo:"
 
 // proofPrefix starts one that allows proofreading marks to be gone.
 const proofPrefix = "proof:"
+
+// changesPrefix starts one that allows tracked changes to be gone. They are
+// counted for the whole document, so it takes no location but "*".
+const changesPrefix = "changes:"
 
 // ParseAllow reads one pattern per line. Blank lines and lines starting
 // with "#" are skipped.
@@ -65,6 +72,13 @@ func ParseAllow(r io.Reader) (*AllowList, error) {
 				return nil, fmt.Errorf("line %d: %q names no location of a proofreading mark", n, line)
 			}
 			a.proofs = append(a.proofs, rest)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, changesPrefix); ok {
+			if strings.TrimSpace(rest) != "*" {
+				return nil, fmt.Errorf("line %d: %q: tracked changes are counted for the whole document; write changes:*", n, line)
+			}
+			a.changes = true
 			continue
 		}
 		a.patterns = append(a.patterns, line)
@@ -389,7 +403,11 @@ func (r *Report) preservation(orig, cur *model.Document, pairs []pair, allow *Al
 
 	countCheck("pictures", len(osum.Pictures), len(nsum.Pictures))
 	r.proofMarks(orig, cur, allow)
-	countCheck("trackChanges", osum.TrackChanges, nsum.TrackChanges)
+	if allow != nil && allow.changes && nsum.TrackChanges < osum.TrackChanges {
+		add("trackChanges", "", fmt.Sprint(osum.TrackChanges), fmt.Sprint(nsum.TrackChanges), Info)
+	} else {
+		countCheck("trackChanges", osum.TrackChanges, nsum.TrackChanges)
+	}
 }
 
 // proofMarks flags proofreading marks the new document lost. A mark is found

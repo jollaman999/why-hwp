@@ -117,7 +117,11 @@ func (r *Report) WritePlain(w io.Writer) error {
 			case "table":
 				ew.printf("%s table %s %s -> %s\n", mark(f.Severity), f.Loc, f.Orig, f.New)
 			default:
-				ew.printf("%s %s %s -> %s\n", mark(f.Severity), f.What, f.Orig, f.New)
+				note := ""
+				if f.Severity != Violation {
+					note = "  [allowed by -allow]"
+				}
+				ew.printf("%s %s %s -> %s%s\n", mark(f.Severity), f.What, f.Orig, f.New, note)
 			}
 		}
 	}
