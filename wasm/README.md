@@ -16,6 +16,7 @@ This directory holds what is needed to rebuild that file.
 | `patch-rhwp.sh` | Changes rhwp needs to build and run under WASI, then applies `patches/` |
 | `patches/` | Diffs against rhwp: layout fixes found by comparing with Hancom Office 2024, and change tracking and memos between HWP and HWPX |
 | `vendor/fontdb/` | fontdb 0.23.0 with the changes listed below, used in place of the crates.io copy |
+| `vendor/rustybuzz/` | rustybuzz 0.20.1 with the change listed below, used in place of the crates.io copy |
 | `build.sh` | Fetches rhwp, patches it, builds, writes `engine.wasm.gz` and its SHA-256 |
 | `Cargo.lock` | Exact crate versions (rhwp's own lock file, then `cargo update`) |
 | `list-crates.py` | Writes `LICENSES/CRATES.md` |
@@ -736,6 +737,29 @@ for every target):
 ```sh
 cd wasm
 cargo test -p fontdb --lib
+```
+
+## rustybuzz
+
+usvg opens the font again for every piece of text it shapes, and each time
+rustybuzz 0.20 reads every subtable of every GSUB and GPOS lookup of the font
+and goes through their coverage tables, to build a digest of the glyphs each
+lookup covers. A text uses few of the lookups. In a native profile of a document with a
+1,000-row table this took about a fifth of the time of the PDF.
+
+`vendor/rustybuzz` is rustybuzz 0.20.1 from crates.io (MIT, `LICENSE` kept)
+with one change, in `src/hb/ot_layout_common.rs` and the two files under
+`src/hb/ot/layout/` that use the lookups: the subtables and the digest of a
+lookup are read when a text first uses it. The shaping is the same. The
+subtables are kept in a `OnceLock` as `'static`, with one `unsafe` that changes
+only the lifetime, because a `OnceLock` of a borrowed type would not fit the
+lifetimes the rest of rustybuzz uses. The other edits are dropping the example
+and the dev-dependencies, which are not copied, and turning em dashes in two
+comments into hyphens for this repository's commit check. The copy is about
+1.4 MB, most of it tables. To see the change:
+
+```sh
+diff -r ~/.cargo/registry/src/index.crates.io-*/rustybuzz-0.20.1/src vendor/rustybuzz/src
 ```
 
 ## Rebuilding

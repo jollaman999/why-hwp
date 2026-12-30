@@ -29,8 +29,11 @@ sha2 = "0.11"
 
 # fontdb 0.23.0 with one change: under WASI each font file is read once per
 # process instead of on every glyph lookup. See vendor/fontdb and README.md.
+# rustybuzz 0.20.1 with one change: a lookup is read when a text first uses
+# it, not every lookup each time a font is opened.
 [patch.crates-io]
 fontdb = { path = "vendor/fontdb" }
+rustybuzz = { path = "vendor/rustybuzz" }
 
 [profile.release]
 opt-level = "s"

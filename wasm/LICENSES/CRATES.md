@@ -131,7 +131,7 @@ Regenerate with `wasm/list-crates.py` when the lock file changes.
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
-| rustybuzz | 0.20.1 | MIT | https://github.com/harfbuzz/rustybuzz |
+| rustybuzz | 0.20.1 | MIT | https://github.com/harfbuzz/rustybuzz (patched copy in `wasm/vendor/rustybuzz`) |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | https://github.com/dtolnay/ryu |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
 | serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
