@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -98,23 +99,110 @@ func TestDownload(t *testing.T) {
 
 func TestFetchFontChecksum(t *testing.T) {
 	body := []byte("font bytes")
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		w.Write(body)
 	}))
 	defer srv.Close()
+	good, bad := sumOf(body), sumOf([]byte("other"))
 
-	good := sumOf(body)
-	if b, err := fetchFont(context.Background(), httpClient, fontReq{URL: srv.URL, SHA256: &good}); err != nil || string(b) != string(body) {
-		t.Errorf("good sum: %q, %v", b, err)
+	for _, tt := range []struct {
+		name         string
+		plan, ledger string
+		ok           bool
+	}{
+		{"plan", good, "", true},
+		{"ledger", "", good, true},
+		{"plan before ledger", good, bad, true},
+		{"plan mismatch", bad, good, false},
+		{"ledger mismatch", "", bad, false},
+	} {
+		src := fontSource{client: httpClient, sums: map[string]string{}}
+		if tt.ledger != "" {
+			src.sums[srv.URL] = tt.ledger
+		}
+		r := fontReq{URL: srv.URL}
+		if tt.plan != "" {
+			r.SHA256 = &tt.plan
+		}
+		b, err := src.fetch(context.Background(), r)
+		switch {
+		case tt.ok && (err != nil || string(b) != string(body)):
+			t.Errorf("%s: %q, %v", tt.name, b, err)
+		case !tt.ok && (err == nil || b != nil || !strings.Contains(err.Error(), srv.URL)):
+			t.Errorf("%s: %q, %v; want an error naming the URL", tt.name, b, err)
+		}
 	}
-	if _, err := fetchFont(context.Background(), httpClient, fontReq{URL: srv.URL}); err != nil {
-		t.Errorf("no sum: %v", err)
+
+	before := hits.Load()
+	src := fontSource{client: httpClient, sums: map[string]string{srv.URL + "/other": good}}
+	if _, err := src.fetch(context.Background(), fontReq{URL: srv.URL}); err == nil || !strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("unknown URL: err = %v, want an error naming the URL", err)
 	}
-	bad := sumOf([]byte("other"))
-	_, err := fetchFont(context.Background(), httpClient, fontReq{URL: srv.URL, SHA256: &bad})
-	if err == nil || !strings.Contains(err.Error(), srv.URL) {
-		t.Errorf("bad sum: err = %v, want an error naming the URL", err)
+	if hits.Load() != before {
+		t.Error("a URL with no known hash was downloaded")
 	}
+}
+
+func TestLedgerSums(t *testing.T) {
+	sums := ledgerSums()
+	lines := 0
+	for line := range strings.Lines(fontSumsTxt) {
+		if !strings.HasPrefix(line, "#") {
+			lines++
+		}
+	}
+	if len(sums) != lines || lines < 50 {
+		t.Fatalf("%d sums from %d lines", len(sums), lines)
+	}
+	for u, sum := range sums {
+		one, _ := json.Marshal([]fontReq{{URL: u, SHA256: &sum}})
+		reqs, err := parseFontPlan(one)
+		if err != nil || !strings.HasPrefix(u, "https://") || *reqs[0].SHA256 != sum {
+			t.Errorf("%s %s: %v", sum, u, err)
+		}
+	}
+	// The font every PDF falls back to (FALLBACK_URL in wasm/src/fonts.rs).
+	const fallback = "https://cdn.jsdelivr.net/gh/edwardkim/rhwp@7d06d5c706f1d89f1662e739abf2b1b25d2a98e4/assets/fonts/NotoSansKR-Regular.woff2"
+	if sums[fallback] == "" {
+		t.Errorf("no sum for %s", fallback)
+	}
+}
+
+// A server whose files changed: the font is refused, never reaches the
+// font cache and the document is drawn with a substitute.
+func TestEnsureFontsSwappedFont(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("another font"))
+	}))
+	defer srv.Close()
+	a, unknown := srv.URL+"/a.ttf", srv.URL+"/unknown.ttf"
+	src := fontSource{client: httpClient, sums: map[string]string{a: sumOf([]byte("the font"))}}
+	f := &fakePlanner{plan: func(int, map[string]bool) []string { return []string{a, unknown} }, installed: map[string]bool{}, dlDir: t.TempDir(), files: map[string]string{}}
+	miss, err := ensureFonts(context.Background(), f, src, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false)
+	if err != nil {
+		t.Fatalf("err = %v; want a warning", err)
+	}
+	if len(f.installs) != 0 {
+		t.Errorf("installed %v", f.installs)
+	}
+	if ents, _ := os.ReadDir(f.dlDir); len(ents) != 0 {
+		t.Errorf("%d file(s) left for the engine", len(ents))
+	}
+	if len(miss.errs) != 2 || !strings.Contains(miss.errs[0].Error(), "SHA-256") || !strings.Contains(miss.errs[1].Error(), "not known") {
+		t.Errorf("miss = %v", miss.errs)
+	}
+}
+
+// fontsAt is a source that knows the fonts the test servers give for paths:
+// "font" and the path.
+func fontsAt(base string, paths ...string) fontSource {
+	src := fontSource{client: httpClient, sums: map[string]string{}}
+	for _, p := range paths {
+		src.sums[base+p] = sumOf([]byte("font" + p))
+	}
+	return src
 }
 
 func TestDLName(t *testing.T) {
@@ -181,9 +269,14 @@ func TestEnsureFontsRounds(t *testing.T) {
 	defer srv.Close()
 	a, b := srv.URL+"/a.ttf", srv.URL+"/b.woff2"
 
+	paths := []string{"/a.ttf", "/b.woff2"}
+	for i := range maxPlanRounds {
+		paths = append(paths, fmt.Sprintf("/n%d.ttf", i))
+	}
+	src := fontsAt(srv.URL, paths...)
 	run := func(offline bool, plan func(int, map[string]bool) []string) (*fakePlanner, missingFonts, error) {
 		f := &fakePlanner{plan: plan, installed: map[string]bool{}, dlDir: t.TempDir(), files: map[string]string{}}
-		miss, err := ensureFonts(context.Background(), f, httpClient, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, offline)
+		miss, err := ensureFonts(context.Background(), f, src, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, offline)
 		return f, miss, err
 	}
 
@@ -246,6 +339,7 @@ func TestEnsureFontsDownloadFails(t *testing.T) {
 	}))
 	defer srv.Close()
 	gone, a, b := srv.URL+"/gone.ttf", srv.URL+"/a.ttf", srv.URL+"/b.ttf"
+	src := fontsAt(srv.URL, "/gone.ttf", "/a.ttf", "/b.ttf")
 
 	// gone fails and is asked for again in every round; a is installed in
 	// the first round, which lets the plan ask for b.
@@ -260,7 +354,7 @@ func TestEnsureFontsDownloadFails(t *testing.T) {
 		}
 		return urls
 	}
-	miss, err := ensureFonts(context.Background(), f, httpClient, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false)
+	miss, err := ensureFonts(context.Background(), f, src, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false)
 	if err != nil {
 		t.Fatalf("err = %v; want the failed download as a warning", err)
 	}
@@ -282,8 +376,11 @@ func TestEnsureFontsDownloadFails(t *testing.T) {
 	deadURL := dead.URL
 	dead.Close()
 	c1, c2 := deadURL+"/c1.ttf", deadURL+"/c2.ttf"
+	for _, u := range []string{c1, c2} {
+		src.sums[u] = sumOf(nil)
+	}
 	f = &fakePlanner{plan: func(int, map[string]bool) []string { return []string{c1, c2} }, installed: map[string]bool{}, dlDir: t.TempDir(), files: map[string]string{}}
-	miss, err = ensureFonts(context.Background(), f, httpClient, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false)
+	miss, err = ensureFonts(context.Background(), f, src, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false)
 	if err != nil || f.round != 1 || len(f.installs) != 0 {
 		t.Fatalf("unreachable: %d rounds, installs %v, err %v; want 1 round, none", f.round, f.installs, err)
 	}
@@ -294,7 +391,7 @@ func TestEnsureFontsDownloadFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	f = &fakePlanner{plan: func(int, map[string]bool) []string { return []string{a} }, installed: map[string]bool{}, dlDir: t.TempDir(), files: map[string]string{}}
-	if _, err := ensureFonts(ctx, f, httpClient, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false); err != context.Canceled {
+	if _, err := ensureFonts(ctx, f, src, t.TempDir(), "/in/x.hwp", f.dlDir, t.TempDir(), nil, false); err != context.Canceled {
 		t.Errorf("done ctx: err = %v; want context.Canceled", err)
 	}
 }
@@ -302,7 +399,7 @@ func TestEnsureFontsDownloadFails(t *testing.T) {
 func TestEnsureFontsPlansWithHostFonts(t *testing.T) {
 	host := hostFontMounts([]string{"/a", "/b"})
 	f := &fakePlanner{plan: func(int, map[string]bool) []string { return nil }, installed: map[string]bool{}, dlDir: t.TempDir(), files: map[string]string{}}
-	if _, err := ensureFonts(context.Background(), f, httpClient, "/in-host", "/in/x.hwp", f.dlDir, "/fonts-host", host, false); err != nil {
+	if _, err := ensureFonts(context.Background(), f, fontSource{}, "/in-host", "/in/x.hwp", f.dlDir, "/fonts-host", host, false); err != nil {
 		t.Fatal(err)
 	}
 	want := []mount{

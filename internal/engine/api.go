@@ -111,11 +111,11 @@ func drawingFonts(ctx context.Context, e runner, work, guestIn string) (missingF
 	hostFonts := hostFontMounts(hostFontDirs())
 	inDir, dlDir := filepath.Join(work, "in"), filepath.Join(work, "dl")
 	fontMu.RLock()
-	miss, err := ensureFonts(ctx, e, httpClient, inDir, guestIn, dlDir, fontsDir, hostFonts, true)
+	miss, err := ensureFonts(ctx, e, webFonts(), inDir, guestIn, dlDir, fontsDir, hostFonts, true)
 	fontMu.RUnlock()
 	if err == nil && len(miss.urls) > 0 && os.Getenv(EnvOffline) != "1" {
 		fontMu.Lock()
-		miss, err = ensureFonts(ctx, e, httpClient, inDir, guestIn, dlDir, fontsDir, hostFonts, false)
+		miss, err = ensureFonts(ctx, e, webFonts(), inDir, guestIn, dlDir, fontsDir, hostFonts, false)
 		fontMu.Unlock()
 	}
 	if err != nil {

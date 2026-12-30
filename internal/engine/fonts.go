@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +33,35 @@ var httpClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
+}
+
+// fontSumsTxt lists the SHA-256 of every font the engine can ask for, in
+// sha256sum format with "#" comments. wasm/font-sums.py writes it.
+//
+//go:embed fontsums.txt
+var fontSumsTxt string
+
+// ledgerSums returns the contents of fontSumsTxt by URL.
+var ledgerSums = sync.OnceValue(func() map[string]string {
+	sums := map[string]string{}
+	for line := range strings.Lines(fontSumsTxt) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] != "#" {
+			sums[f[1]] = f[0]
+		}
+	}
+	return sums
+})
+
+// fontSource is where fonts are downloaded from: the client to use and the
+// SHA-256 each URL must have. Tests replace both.
+type fontSource struct {
+	client *http.Client
+	sums   map[string]string
+}
+
+// webFonts downloads the fonts in fontSumsTxt.
+func webFonts() fontSource {
+	return fontSource{client: httpClient, sums: ledgerSums()}
 }
 
 // fontReq is one entry of the font-plan output.
@@ -110,17 +141,24 @@ type unreachableError struct{ err error }
 func (e *unreachableError) Error() string { return e.err.Error() }
 func (e *unreachableError) Unwrap() error { return e.err }
 
-// fetchFont downloads r and checks its SHA-256 when the plan gives one.
-func fetchFont(ctx context.Context, c *http.Client, r fontReq) ([]byte, error) {
-	b, err := download(ctx, c, r.URL, maxFontSize)
+// fetch downloads r and checks its SHA-256: the one the plan gives, else the
+// one in src.sums. Most URLs hold a tag or an npm version, which their owner
+// can point at another file, so a font with no known hash is not downloaded.
+func (src fontSource) fetch(ctx context.Context, r fontReq) ([]byte, error) {
+	want := src.sums[r.URL]
+	if r.SHA256 != nil {
+		want = *r.SHA256
+	}
+	if want == "" {
+		return nil, fmt.Errorf("download %s: refused, its SHA-256 is not known", r.URL)
+	}
+	b, err := download(ctx, src.client, r.URL, maxFontSize)
 	if err != nil {
 		return nil, err
 	}
-	if r.SHA256 != nil {
-		h := sha256.Sum256(b)
-		if got := hex.EncodeToString(h[:]); got != *r.SHA256 {
-			return nil, fmt.Errorf("download %s: SHA-256 %s, want %s", r.URL, got, *r.SHA256)
-		}
+	h := sha256.Sum256(b)
+	if got := hex.EncodeToString(h[:]); got != want {
+		return nil, fmt.Errorf("download %s: SHA-256 %s, want %s", r.URL, got, want)
 	}
 	return b, nil
 }
@@ -207,7 +245,7 @@ const maxPlanRounds = 8
 // the document with a substitute, as in offline mode. A download that gets
 // no response ends the downloads, the fonts not yet downloaded being left
 // out too; only a done ctx is an error.
-func ensureFonts(ctx context.Context, e runner, c *http.Client, inDir, guestIn, dlDir, fontsDir string, hostFonts []mount, offline bool) (missingFonts, error) {
+func ensureFonts(ctx context.Context, e runner, src fontSource, inDir, guestIn, dlDir, fontsDir string, hostFonts []mount, offline bool) (missingFonts, error) {
 	installed := map[string]bool{}
 	failed := map[string]bool{}
 	var miss missingFonts
@@ -239,7 +277,7 @@ func ensureFonts(ctx context.Context, e runner, c *http.Client, inDir, guestIn, 
 				return missingFonts{}, fmt.Errorf("engine font-plan: %s is still missing after font-install", r.URL)
 			}
 			tried = true
-			b, err := fetchFont(ctx, c, r)
+			b, err := src.fetch(ctx, r)
 			if err != nil {
 				if ctx.Err() != nil {
 					return missingFonts{}, ctx.Err()
