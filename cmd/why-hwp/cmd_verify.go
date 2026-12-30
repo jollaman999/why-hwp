@@ -92,7 +92,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 		if code := writeJSON(stdout, stderr, rep); code != 0 {
 			return 2
 		}
-	} else if err := rep.WritePlain(stdout); err != nil {
+	} else if err := rep.WritePlain(safeWriter{stdout}); err != nil {
 		fmt.Fprintf(stderr, "why-hwp verify: %v\n", err)
 		return 2
 	}

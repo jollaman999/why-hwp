@@ -50,11 +50,11 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "owner marks    %d\n", len(s.OwnerMarks))
 	for _, m := range s.OwnerMarks {
-		fmt.Fprintf(stdout, "  %s\t%d\t%s\n", m.Mark, m.Count, strings.Join(m.Locs, " "))
+		fmt.Fprintf(stdout, "  %s\t%d\t%s\n", oneLine(m.Mark), m.Count, strings.Join(m.Locs, " "))
 	}
 	fmt.Fprintf(stdout, "memos          %d\n", len(s.Memos))
 	for _, m := range s.Memos {
-		fmt.Fprintf(stdout, "  %s\t%s\n", m.Loc, lineEscaper.Replace(m.Text))
+		fmt.Fprintf(stdout, "  %s\t%s\n", m.Loc, oneLine(m.Text))
 	}
 	fmt.Fprintf(stdout, "track changes  %d\n", s.TrackChanges)
 	if s.TrackChanges > 0 {
@@ -74,15 +74,15 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 		if st.EngName != "" {
 			name += " (" + st.EngName + ")"
 		}
-		fmt.Fprintf(stdout, "  %s\t%s\t%s\n", st.ID, st.Type, name)
+		fmt.Fprintf(stdout, "  %s\t%s\t%s\n", oneLine(st.ID), oneLine(st.Type), oneLine(name))
 	}
 	fmt.Fprintf(stdout, "pictures       %d\n", len(s.Pictures))
 	for _, p := range s.Pictures {
-		fmt.Fprintf(stdout, "  %s\t%s\n", p.Loc, p.Ref)
+		fmt.Fprintf(stdout, "  %s\t%s\n", p.Loc, oneLine(p.Ref))
 	}
 	fmt.Fprintf(stdout, "bin data       %d\n", len(s.BinData))
 	for _, b := range s.BinData {
-		fmt.Fprintf(stdout, "  %s\t%s\t%s\t%d bytes\n", b.ID, b.Path, b.MediaType, b.Size)
+		fmt.Fprintf(stdout, "  %s\t%s\t%s\t%d bytes\n", oneLine(b.ID), oneLine(b.Path), oneLine(b.MediaType), b.Size)
 	}
 	return 0
 }

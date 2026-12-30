@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/jollaman999/why-hwp/internal/load"
 	"github.com/jollaman999/why-hwp/internal/model"
@@ -15,9 +14,6 @@ import (
 func init() {
 	register("text", "Extract plain text", runText)
 }
-
-// lineEscaper keeps one block on one line in plain output.
-var lineEscaper = strings.NewReplacer("\r", `\r`, "\n", `\n`, "\t", `\t`)
 
 func runText(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("text", flag.ContinueOnError)
@@ -28,7 +24,8 @@ func runText(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: why-hwp text [-format plain|json] [-view accepted|original|markup] <file.hwpx|file.hwp|file.docx>")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "Plain output is one block per line: <loc><TAB><text>, with tab and")
-		fmt.Fprintln(stderr, "line break inside the text written as \\t and \\n.")
+		fmt.Fprintln(stderr, "line break inside the text written as \\t and \\n. Control characters are")
+		fmt.Fprintln(stderr, "written as \\u001b and the like.")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "A block is a paragraph (s0/p12) or a table cell (s0/p3/t0/r1/c2). A cell")
 		fmt.Fprintln(stderr, "with several paragraphs has one line per paragraph (s0/p3/t0/r1/c2/p0,")
@@ -63,7 +60,7 @@ func runText(args []string, stdout, stderr io.Writer) int {
 		}{doc.Format, blocks})
 	}
 	for _, b := range doc.Blocks {
-		fmt.Fprintf(stdout, "%s\t%s\n", b.Loc, lineEscaper.Replace(b.Text))
+		fmt.Fprintf(stdout, "%s\t%s\n", b.Loc, oneLine(b.Text))
 	}
 	return 0
 }
@@ -115,7 +112,7 @@ func loadDocument(cmd, name string, view model.View, stderr io.Writer) (*model.D
 }
 
 func writeJSON(stdout, stderr io.Writer, v any) int {
-	enc := json.NewEncoder(stdout)
+	enc := json.NewEncoder(safeWriter{stdout})
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {

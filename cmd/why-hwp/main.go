@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/jollaman999/why-hwp/internal/engine"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -38,7 +40,9 @@ func register(name, summary string, run func(args []string, stdout, stderr io.Wr
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	stderr := safeWriter{os.Stderr}
+	engine.Warn = func(msg string) { fmt.Fprintln(stderr, "why-hwp: warning: "+msg) }
+	os.Exit(run(os.Args[1:], os.Stdout, stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
