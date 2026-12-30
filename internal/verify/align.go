@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"slices"
+
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
@@ -123,12 +125,21 @@ func pairGap(orig, cur []model.Block, o0, o1, n0, n1 int) []pair {
 	if n == 0 && m == 0 {
 		return nil
 	}
+	og, ng := make([]grams, n), make([]grams, m)
+	if n*m <= gapLimit {
+		for i := range og {
+			og[i] = bigrams(orig[o0+i].Text)
+		}
+		for j := range ng {
+			ng[j] = bigrams(cur[n0+j].Text)
+		}
+	}
 	score := func(i, j int) float64 {
 		ob, nb := orig[o0+i], cur[n0+j]
 		if ob.Kind != nb.Kind {
 			return 0
 		}
-		s := similarity(ob.Text, nb.Text)
+		s := og[i].similarity(ng[j], ob.Text == nb.Text)
 		if ob.Loc == nb.Loc {
 			s += 0.5
 		}
@@ -196,26 +207,42 @@ func pairGap(orig, cur []model.Block, o0, o1, n0, n1 int) []pair {
 	return out
 }
 
-// similarity is the Dice coefficient of the rune bigrams of a and b, 0 to 1.
-func similarity(a, b string) float64 {
-	ra, rb := []rune(a), []rune(b)
-	if len(ra) < 2 || len(rb) < 2 {
-		if a == b {
+// grams holds the sorted rune bigrams of a text.
+type grams []uint64
+
+func bigrams(s string) grams {
+	r := []rune(s)
+	if len(r) < 2 {
+		return nil
+	}
+	g := make(grams, len(r)-1)
+	for i := range g {
+		g[i] = uint64(r[i])<<32 | uint64(r[i+1])
+	}
+	slices.Sort(g)
+	return g
+}
+
+// similarity is the Dice coefficient of two bigram lists, 0 to 1.
+func (a grams) similarity(b grams, equal bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		if equal {
 			return 1
 		}
 		return 0
 	}
-	count := map[[2]rune]int{}
-	for i := 0; i+1 < len(ra); i++ {
-		count[[2]rune{ra[i], ra[i+1]}]++
-	}
-	common := 0
-	for i := 0; i+1 < len(rb); i++ {
-		k := [2]rune{rb[i], rb[i+1]}
-		if count[k] > 0 {
-			count[k]--
+	common, i, j := 0, 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] == b[j]:
 			common++
+			i++
+			j++
+		case a[i] < b[j]:
+			i++
+		default:
+			j++
 		}
 	}
-	return 2 * float64(common) / float64(len(ra)+len(rb)-2)
+	return 2 * float64(common) / float64(len(a)+len(b))
 }
