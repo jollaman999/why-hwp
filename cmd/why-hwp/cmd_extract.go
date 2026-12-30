@@ -159,6 +159,9 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 	if res.BinFiles > 0 {
 		fmt.Fprintf(stdout, ", %d unused BinData files removed (%d bytes)", res.BinFiles, res.BinBytes)
 	}
+	if res.Parts > 0 {
+		fmt.Fprintf(stdout, ", %d other package parts removed", res.Parts)
+	}
 	fmt.Fprintln(stdout)
 	return 0
 }

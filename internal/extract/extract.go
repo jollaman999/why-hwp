@@ -7,6 +7,8 @@
 // What is cut goes without a tracked change. Paragraphs whose layout the
 // cut changes, or whose position on the page it moves, lose their
 // hp:linesegarray (cached line layout), which Hancom Office rebuilds.
+// Package parts that could still hold what is cut, such as the preview and
+// the document history, are emptied or left out (see cleanCut).
 package extract
 
 import (
@@ -37,11 +39,15 @@ type Result struct {
 	// removed because the other end of their pair was cut: a memo whose
 	// range starts on a chosen page and ends on another loses its memo.
 	Unpaired int
-	// BinFiles is the number of BinData files (pictures, OLE objects and
-	// such) removed because only what was cut used them, and BinBytes their
-	// compressed size.
+	// BinFiles is the number of BinData and Chart files (pictures, OLE
+	// objects, charts and such) removed because nothing kept uses them, and
+	// BinBytes their compressed size.
 	BinFiles int
 	BinBytes int64
+	// Parts is the number of other parts removed because they are not known
+	// to hold only what is kept, such as the document history and the
+	// master pages of removed sections. The preview is not counted.
+	Parts int
 }
 
 const (
@@ -149,9 +155,6 @@ func Extract(src []byte, pm *PageMap, pages []int) (*Result, error) {
 	rename := map[string]string{}
 	if len(removed) > 0 {
 		rename = sectionRename(names, removed)
-		if parts[hpfName], err = editManifest(hpf, removed, rename); err != nil {
-			return nil, fmt.Errorf("%s: %w", hpfName, err)
-		}
 		header, err := readFile(files, headerName)
 		if err != nil {
 			return nil, err
@@ -160,8 +163,8 @@ func Extract(src []byte, pm *PageMap, pages []int) (*Result, error) {
 			return nil, fmt.Errorf("%s: %w", headerName, err)
 		}
 	}
-	if res.BinFiles, res.BinBytes, err = pruneBinData(zr, files, parts, removed); err != nil {
-		return nil, fmt.Errorf("binary data: %w", err)
+	if err := cleanCut(zr, files, names, parts, removed, rename, res); err != nil {
+		return nil, err
 	}
 	data, err := writePackage(zr, files, parts, removed, rename)
 	if err != nil {
@@ -836,7 +839,7 @@ func sectionRename(names []string, removed map[string]bool) map[string]string {
 	return rename
 }
 
-// editManifest drops the removed sections from content.hpf and points the
+// editManifest drops the removed parts from content.hpf and points the
 // renamed ones at their new part names.
 func editManifest(hpf []byte, removed map[string]bool, rename map[string]string) ([]byte, error) {
 	root, err := parseTree(hpf)

@@ -340,6 +340,11 @@ func TestExtract(t *testing.T) {
 			}
 			got := *res
 			got.Data = nil
+			// The sample's picture is not used in synthDoc.
+			if got.BinFiles != 1 || got.BinBytes == 0 || got.Parts != 0 {
+				t.Errorf("%d BinData files, %d bytes and %d parts removed, want 1 file only", got.BinFiles, got.BinBytes, got.Parts)
+			}
+			got.BinFiles, got.BinBytes = 0, 0
 			if !reflect.DeepEqual(got, c.res) {
 				t.Errorf("result %+v, want %+v", got, c.res)
 			}
@@ -488,6 +493,10 @@ func TestExtractKeepsBytes(t *testing.T) {
 	}
 	_, out := readZip(t, all.Data)
 	for name, b := range in {
+		switch name {
+		case "Preview/PrvText.txt", "Preview/PrvImage.png", "Contents/content.hpf", "BinData/image1.png":
+			continue // TestExtractLeavesNothing
+		}
 		if !bytes.Equal(out[name], b) {
 			t.Errorf("every page: %s changed", name)
 		}
@@ -771,9 +780,9 @@ func sharedHref(t *testing.T, src []byte) []byte {
 	return buf.Bytes()
 }
 
-// BinData items that only cut paragraphs used go from content.hpf, and the
-// files no remaining item points at go with their manifest entries; items
-// still used, and items nothing used to begin with, stay.
+// BinData items that no kept paragraph uses go from content.hpf, and the
+// files no remaining item points at go with their manifest entries, listed
+// or not; items still used stay.
 func TestExtractBinData(t *testing.T) {
 	pm := &PageMap{Pages: []Page{
 		{Page: 1, Section: 0, Items: []Item{{Kind: KindPara, Para: 0}, {Kind: KindPara, Para: 1}, {Kind: KindOther, Para: 2}}},
@@ -796,15 +805,17 @@ func TestExtractBinData(t *testing.T) {
 		entries string // BinData entries left in META-INF/manifest.xml
 		removed []string
 	}{
-		{"every page", plain, "1,2,3", i1 + " " + i2 + " " + i3, i1 + " " + i2 + " " + i3, i1 + " " + i2, nil},
-		{"page 2", plain, "2", i2 + " " + i3, i2 + " " + i3, i2, []string{i1}},
-		{"page 1", plain, "1", i1 + " " + i3, i1 + " " + i3, i1, []string{i2}},
-		{"page 3", plain, "3", i3, i3, "", []string{i1, i2}},
-		// image2's item goes, but image1's item still points at the file.
-		{"shared file, page 1", shared, "1", i1 + " " + i2 + " " + i3, i1 + " " + i3, i1 + " " + i2, nil},
-		{"shared file, page 2", shared, "2", i1 + " " + i2 + " " + i3, i1 + " " + i3, i1 + " " + i2, nil},
+		// Nothing uses image3.
+		{"every page", plain, "1,2,3", i1 + " " + i2, i1 + " " + i2, i1 + " " + i2, []string{i3}},
+		{"page 2", plain, "2", i2, i2, i2, []string{i1, i3}},
+		{"page 1", plain, "1", i1, i1, i1, []string{i2, i3}},
+		{"page 3", plain, "3", "", "", "", []string{i1, i2, i3}},
+		// One of image1's file's two items goes and the other still points
+		// at the file; no item lists image2's file.
+		{"shared file, page 1", shared, "1", i1, i1, i1, []string{i2, i3}},
+		{"shared file, page 2", shared, "2", i1, i1, i1, []string{i2, i3}},
 		// Both items go; their one file is counted once.
-		{"shared file, page 3", shared, "3", i2 + " " + i3, i3, i2, []string{i1}},
+		{"shared file, page 3", shared, "3", "", "", "", []string{i1, i2, i3}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -836,9 +847,6 @@ func TestExtractBinData(t *testing.T) {
 				if b, ok := out[name]; ok && !bytes.Equal(b, in[name]) {
 					t.Errorf("%s changed", name)
 				}
-			}
-			if tt.items == i1+" "+i2+" "+i3 && (!bytes.Equal(out["Contents/content.hpf"], in["Contents/content.hpf"]) || !bytes.Equal(out["META-INF/manifest.xml"], in["META-INF/manifest.xml"])) {
-				t.Error("nothing removed, but the manifests changed")
 			}
 			parse(t, res.Data)
 		})

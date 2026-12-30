@@ -26,6 +26,7 @@ type node struct {
 
 	drop    bool              // left out of the output
 	touched bool              // the node or something in it changed
+	empty   bool              // written without its content
 	set     map[string]string // attribute values to write in the start tag
 	order   []*node           // children in a new order, written without the text between them
 }
@@ -117,6 +118,12 @@ func (n *node) remove() {
 	}
 }
 
+// clear empties the element: its tags stay.
+func (n *node) clear() {
+	n.empty = true
+	n.touch()
+}
+
 func (n *node) setAttr(name, value string) {
 	if _, ok := n.set[name]; !ok && n.get(name) == value {
 		return
@@ -167,6 +174,10 @@ func write(b *bytes.Buffer, raw []byte, n *node) {
 	}
 	b.WriteString(startTag(string(raw[n.start:n.tagEnd]), n.set))
 	if n.self {
+		return
+	}
+	if n.empty {
+		b.Write(raw[n.closeStart:n.end])
 		return
 	}
 	if n.order != nil {
