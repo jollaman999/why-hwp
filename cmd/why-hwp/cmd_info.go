@@ -25,8 +25,11 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "memos with their author and date, proofreading marks, tracked changes by")
 		fmt.Fprintln(stderr, "author, styles and pictures. A mark is shown with its kind (space, insert,")
 		fmt.Fprintln(stderr, "punct, join, delete, replace, ...), the text it covers and, after ->, the")
-		fmt.Fprintln(stderr, "text it carries. Owner marks are counted in the text of -view (see why-hwp")
-		fmt.Fprintln(stderr, "text -h); .hwp files have views too.")
+		fmt.Fprintln(stderr, "text it carries. A loc ending in #box is a mark in a text box; the kind is")
+		fmt.Fprintln(stderr, "followed by (header), (footer), (footnote), (endnote), (caption), (comment)")
+		fmt.Fprintln(stderr, "or (memo) for a mark in such a part of the paragraph at the loc.")
+		fmt.Fprintln(stderr, "Owner marks are counted in the text of -view (see why-hwp text -h); .hwp")
+		fmt.Fprintln(stderr, "files have views too.")
 		fmt.Fprintln(stderr)
 		fs.PrintDefaults()
 	}

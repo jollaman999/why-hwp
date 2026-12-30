@@ -22,6 +22,10 @@ const (
 	Blocks = 1 << 20
 	// Records is the most data records of one HWP stream.
 	Records = 4 << 20
+	// Covered is the most bytes of text the proofreading marks of a document
+	// may cover together. Marks may lie over one another, so a few kilobytes
+	// could otherwise ask for many copies of a long paragraph.
+	Covered = 64 << 20
 )
 
 // ErrTooLarge is wrapped by every error for a document over a limit.
@@ -29,6 +33,10 @@ var ErrTooLarge = errors.New("document too large")
 
 // ErrBlocks is the error for a document with more than Blocks paragraphs.
 var ErrBlocks = fmt.Errorf("%w: over %d paragraphs", ErrTooLarge, Blocks)
+
+// ErrCovered is the error for a document whose proofreading marks cover more
+// than Covered bytes.
+var ErrCovered = fmt.Errorf("%w: its proofreading marks cover over %d bytes", ErrTooLarge, int64(Covered))
 
 // ReadAll reads r to its end and fails when it holds more than max bytes.
 func ReadAll(r io.Reader, max int64) ([]byte, error) {

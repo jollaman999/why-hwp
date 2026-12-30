@@ -88,6 +88,11 @@ func ctrlID(s string) uint32 {
 var (
 	ctrlTable = ctrlID("tbl ")
 	ctrlShape = ctrlID("gso ")
+	ctrlHead  = ctrlID("head")
+	ctrlFoot  = ctrlID("foot")
+	ctrlFn    = ctrlID("fn  ")
+	ctrlEn    = ctrlID("en  ")
+	ctrlNote  = ctrlID("tcmt") // hidden comment
 	fieldMemo = ctrlID("%%me") // table 128
 )
 
@@ -205,6 +210,9 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 	}
 	sum.ChangeAuthors = tally.Authors
 	w.pairMemos()
+	if w.covered > limits.Covered {
+		return nil, limits.ErrCovered
+	}
 
 	for _, b := range doc.Blocks {
 		if b.Kind == model.KindPara {
@@ -649,12 +657,15 @@ type walker struct {
 	memoBodies  []memoBody
 	outer       model.Change // change of the object whose paragraphs are being read
 	openFields  []int        // fields started and not yet ended: index in Summary.Memos, -1 for other fields
+	covered     int64        // text that the proofreading marks cover, see limits.Covered
 }
 
 type memoAnchor struct {
-	idx    int          // index in Summary.Memos
-	num    int          // memo number from the field record, -1 if absent
-	change model.Change // change of the field
+	idx    int             // index in Summary.Memos, -1 for a memo in a part the text leaves out
+	num    int             // memo number from the field record, -1 if absent
+	change model.Change    // change of the field
+	at     model.MarkPlace // place of the proofreading marks in the memo
+	mark   int             // index in Summary.ProofMarks they come at
 }
 
 type memoBody struct {
@@ -668,7 +679,7 @@ type memoBody struct {
 func (w *walker) block(n, next *node, loc, inner string, kind model.Kind) {
 	bi := len(w.doc.Blocks)
 	w.doc.Blocks = append(w.doc.Blocks, model.Block{Loc: loc, Kind: kind})
-	pr := w.para(n, next, inner)
+	pr := w.para(n, next, inner, loc+model.BoxSuffix)
 	b := &w.doc.Blocks[bi]
 	b.Text = pr.spans.Text(model.ViewAccepted)
 	if pr.spans.Changed() {
@@ -743,18 +754,27 @@ func (w *walker) memoList(nodes []*node, i int) int {
 	return j - 1
 }
 
-// pairMemos fills memo text. A memo field's record ends with the memo
-// number that its MEMO_LIST carries; without it memos pair in order.
+// pairMemos fills memo text and adds the proofreading marks in memos where the
+// memo is. A memo field's record ends with the memo number that its MEMO_LIST
+// carries; without it memos pair in order.
 func (w *walker) pairMemos() {
 	memos := w.doc.Summary.Memos
+	marks := w.doc.Summary.ProofMarks
+	anchors := w.memoAnchors // without those that listMarks finds in memos
+	inMemo := make([][]model.ProofMark, len(anchors))
 	used := make([]bool, len(w.memoBodies))
-	paired := make([]bool, len(w.memoAnchors))
+	paired := make([]bool, len(anchors))
 	pair := func(i int, a memoAnchor, b memoBody) {
 		sp := joinLines(b.paras, a.change)
-		memos[a.idx].Text = sp.Text(model.ViewAccepted)
+		if a.idx >= 0 {
+			memos[a.idx].Text = sp.Text(model.ViewAccepted)
+		}
 		paired[i] = sp.Len() > 0
+		w.doc.Summary.ProofMarks = nil
+		w.listMarks(b.paras, a.at, a.change)
+		inMemo[i] = append(inMemo[i], w.doc.Summary.ProofMarks...)
 	}
-	for i, a := range w.memoAnchors {
+	for i, a := range anchors {
 		for j, b := range w.memoBodies {
 			if !used[j] && a.num >= 0 && b.num == a.num {
 				pair(i, a, b)
@@ -764,7 +784,7 @@ func (w *walker) pairMemos() {
 		}
 	}
 	next := 0
-	for i, a := range w.memoAnchors {
+	for i, a := range anchors {
 		if paired[i] {
 			continue
 		}
@@ -776,6 +796,13 @@ func (w *walker) pairMemos() {
 			used[next] = true
 		}
 	}
+	var all []model.ProofMark
+	from := 0
+	for i := range inMemo {
+		all = append(append(all, marks[from:anchors[i].mark]...), inMemo[i]...)
+		from = anchors[i].mark
+	}
+	w.doc.Summary.ProofMarks = append(all, marks[from:]...)
 }
 
 // paraText returns the PARA_TEXT code units of a PARA_HEADER node.
@@ -931,6 +958,24 @@ func plainText(n, next *node, outer model.Change) (model.Spans, model.Change) {
 	cs := paraChanges(n)
 	cs.outer = outer
 	var t textBuilder
+	readText(n, cs, &t, nil)
+	if cs.delEnd && next != nil && isMerged(next) {
+		cs.brk |= model.Deleted
+	}
+	return t.spans(), cs.brk | outer
+}
+
+// readText adds the text of one paragraph with the changes cs to t. When each
+// is not nil it is called at every field end and extended control, with the
+// character code, the control id in the text, the CTRL_HEADER, nil when the
+// paragraph has too few, and the change.
+func readText(n *node, cs changes, t *textBuilder, each func(c uint16, id uint32, ctrl *node, ch model.Change)) {
+	var ctrls []*node
+	for _, k := range n.kids {
+		if k.tag == tagCtrlHeader {
+			ctrls = append(ctrls, k)
+		}
+	}
 	u := paraText(n)
 	for i := 0; i < len(u); {
 		c := u[i]
@@ -939,23 +984,32 @@ func plainText(n, next *node, outer model.Change) (model.Spans, model.Change) {
 			i++
 			continue
 		}
-		if ctrlClass(c) != ctrlChar {
-			if c == 9 {
-				t.str("\t", cs.at(i))
+		if ctrlClass(c) == ctrlChar {
+			if c == 13 {
+				return
 			}
-			i += 8
+			t.char(c, cs.at(i))
+			i++
 			continue
 		}
-		if c == 13 {
-			break
+		var id uint32
+		var ctrl *node
+		if ctrlClass(c) == ctrlExtended {
+			if i+2 < len(u) {
+				id = uint32(u[i+1]) | uint32(u[i+2])<<16
+			}
+			if len(ctrls) > 0 {
+				ctrl, ctrls = ctrls[0], ctrls[1:]
+			}
 		}
-		t.char(c, cs.at(i))
-		i++
+		if c == 9 {
+			t.str("\t", cs.at(i))
+		}
+		if each != nil && (c == 4 || ctrlClass(c) == ctrlExtended) {
+			each(c, id, ctrl, cs.at(i))
+		}
+		i += 8
 	}
-	if cs.delEnd && next != nil && isMerged(next) {
-		cs.brk |= model.Deleted
-	}
-	return t.spans(), cs.brk | outer
 }
 
 // joinLines joins the text of a paragraph list in an object with change
@@ -1057,115 +1111,74 @@ type paraResult struct {
 
 // para returns the text of one paragraph and, apart from it, the text of
 // the text boxes anchored in it, one line per text-box paragraph. Tables
-// in it are added to the document as cell blocks under loc/tN, pictures
-// and memo anchors to the summary. next is the paragraph after it in the
-// same list, or nil.
-func (w *walker) para(n, next *node, loc string) paraResult {
-	var ctrls []*node
-	for _, k := range n.kids {
-		if k.tag == tagCtrlHeader {
-			ctrls = append(ctrls, k)
-		}
-	}
+// in it are added to the document as cell blocks under loc/tN, pictures,
+// memo anchors and proofreading marks to the summary; marks in its text boxes
+// get the location box. next is the paragraph after it in the same list, or nil.
+func (w *walker) para(n, next *node, loc, box string) paraResult {
 	cs := paraChanges(n)
 	cs.outer = w.outer
 	if len(cs.ranges) > 0 {
 		w.doc.Tracked = true
 	}
 	var t textBuilder
-	var box model.Spans
-	u := paraText(n)
-	tables, ci := 0, 0
+	var boxes model.Spans
+	tables := 0
 	var proofs []openProof
-	for i := 0; i < len(u); {
-		c := u[i]
-		if c >= 32 {
-			t.unit(c, cs.at(i))
-			i++
-			continue
+	at := model.MarkPlace{Loc: loc}
+	readText(n, cs, &t, func(c uint16, id uint32, ctrl *node, ch model.Change) {
+		switch c {
+		case 4:
+			proofs = w.proofEnd(proofs, t.spans())
+			w.fieldEnd(ch)
+			return
+		case 11:
+			t.content(ch)
+		case 3:
+			memo := -1
+			if ctrl != nil && id == fieldMemo {
+				memo = len(w.doc.Summary.Memos)
+			}
+			w.openFields = append(w.openFields, memo)
+			proofs = w.proofBegin(proofs, id, ctrl, at, &t)
 		}
-		switch ctrlClass(c) {
-		case ctrlChar:
-			if c == 13 {
-				i = len(u)
-				continue
-			}
-			if c == 10 || c == 24 || c == 30 || c == 31 {
-				t.char(c, cs.at(i))
-			}
-			i++
-		case ctrlInline:
-			if c == 9 {
-				t.str("\t", cs.at(i))
-			}
-			if c == 4 {
-				t.flush()
-				proofs = w.proofEnd(proofs, t.sp)
-				w.fieldEnd(cs.at(i))
-			}
-			i += 8
-		case ctrlExtended:
-			var id uint32
-			if i+2 < len(u) {
-				id = uint32(u[i+1]) | uint32(u[i+2])<<16
-			}
-			var ctrl *node
-			if ci < len(ctrls) {
-				ctrl = ctrls[ci]
-			}
-			ci++
-			ch := cs.at(i)
-			i += 8
-			if c == 11 {
-				t.content(ch)
-			}
-			if c == 3 {
-				memo := -1
-				if ctrl != nil && id == fieldMemo {
-					memo = len(w.doc.Summary.Memos)
+		if ctrl == nil {
+			return
+		}
+		switch {
+		case c == 3 && id == fieldMemo:
+			w.memoAnchor(at, ctrl, ch)
+		case c == 11 && ctrlHeaderID(ctrl) == ctrlTable:
+			outer := w.outer
+			w.outer = ch
+			w.captionMarks(ctrl, at, ch)
+			w.table(ctrl, fmt.Sprintf("%s/t%d", loc, tables))
+			w.outer = outer
+			tables++
+		case c == 11 && ctrlHeaderID(ctrl) == ctrlShape:
+			if b := w.shape(ctrl, loc, ch); b.Len() > 0 {
+				if boxes.Len() > 0 {
+					boxes.Add("\n", ch)
 				}
-				w.openFields = append(w.openFields, memo)
-				if typ, command := proofField(id, ctrl); typ != "" {
-					t.flush()
-					sum := &w.doc.Summary
-					proofs = append(proofs, openProof{len(w.openFields), len(sum.ProofMarks), t.sp.Len()})
-					sum.ProofMarks = append(sum.ProofMarks, model.NewProofMark(loc, typ, command))
-				}
+				boxes.Append(b)
 			}
-			if ctrl == nil {
-				continue
-			}
-			switch {
-			case c == 3 && id == fieldMemo:
-				w.memoAnchor(loc, ctrl, ch)
-			case c == 11 && ctrlHeaderID(ctrl) == ctrlTable:
-				outer := w.outer
-				w.outer = ch
-				w.table(ctrl, fmt.Sprintf("%s/t%d", loc, tables))
-				w.outer = outer
-				tables++
-			case c == 11 && ctrlHeaderID(ctrl) == ctrlShape:
-				if b := w.shape(ctrl, loc, ch); b.Len() > 0 {
-					if box.Len() > 0 {
-						box.Add("\n", ch)
-					}
-					box.Append(b)
-				}
-			}
+			w.listMarks(boxParas(ctrl, nil), model.MarkPlace{Loc: box}, ch)
+			w.captionMarks(ctrl, at, ch)
+		default:
 			// Headers, footers, footnotes, endnotes, hidden comments and
 			// captions carry their own paragraph lists; they are not part
 			// of the paragraph text.
+			w.ctrlMarks(c, ctrl, at, ch)
 		}
-	}
-	t.flush()
+	})
+	sp := t.spans()
 	for _, o := range proofs {
-		w.proofText(o, t.sp)
+		w.proofText(o, sp)
 	}
 	if cs.delEnd && next != nil && isMerged(next) {
 		cs.brk |= model.Deleted
 	}
 	brk := cs.brk | w.outer
-	return paraResult{spans: t.spans(), box: box, brk: brk, whole: t.covered() & brk}
+	return paraResult{spans: sp, box: boxes, brk: brk, whole: t.covered() & brk}
 }
 
 func ctrlHeaderID(n *node) uint32 {
@@ -1177,8 +1190,9 @@ func ctrlHeaderID(n *node) uint32 {
 
 // memoAnchor records a memo field. Its CTRL_HEADER is a field start
 // (spec section 4.3.10 item 15, table 152); Hwp writes a memo number after the id.
-// change is the change of the field, which covers the memo text.
-func (w *walker) memoAnchor(loc string, ctrl *node, change model.Change) {
+// change is the change of the field, which covers the memo text. at is the
+// place of the paragraph; only a memo of the text goes to the summary.
+func (w *walker) memoAnchor(at model.MarkPlace, ctrl *node, change model.Change) {
 	num := -1
 	rd := &reader{b: ctrl.data}
 	rd.take(4 + 4 + 1)
@@ -1188,8 +1202,12 @@ func (w *walker) memoAnchor(loc string, ctrl *node, change model.Change) {
 		num = int(binary.LittleEndian.Uint32(b))
 	}
 	sum := &w.doc.Summary
-	w.memoAnchors = append(w.memoAnchors, memoAnchor{idx: len(sum.Memos), num: num, change: change})
-	sum.Memos = append(sum.Memos, model.Memo{Loc: loc, Author: author, Date: date, End: model.MemoEndMissing})
+	a := memoAnchor{idx: -1, num: num, change: change, at: at.Enter(model.InMemo), mark: len(sum.ProofMarks)}
+	if at.In == "" && !strings.HasSuffix(at.Loc, model.BoxSuffix) {
+		a.idx = len(sum.Memos)
+		sum.Memos = append(sum.Memos, model.Memo{Loc: at.Loc, Author: author, Date: date, End: model.MemoEndMissing})
+	}
+	w.memoAnchors = append(w.memoAnchors, a)
 }
 
 // fieldEnd closes the field opened last. The field end character carries
@@ -1275,6 +1293,20 @@ func (w *walker) cell(lh *node, paras []*node, tblLoc string) {
 // control, which covers the text boxes.
 // A LIST_HEADER directly under the control is the caption and is skipped.
 func (w *walker) shape(ctrl *node, loc string, change model.Change) model.Spans {
+	paras := boxParas(ctrl, func(pic *node) {
+		w.doc.Summary.Pictures = append(w.doc.Summary.Pictures, model.Picture{Loc: loc, Ref: pictureRef(pic.data)})
+	})
+	for _, p := range paras {
+		if sp, _ := plainText(p, nil, change); sp.Len() > 0 {
+			return joinLines(paras, change)
+		}
+	}
+	return nil
+}
+
+// boxParas returns the paragraphs of the text boxes in a 'gso ' control and
+// calls pic, when not nil, for every picture.
+func boxParas(ctrl *node, pic func(*node)) []*node {
 	var paras []*node
 	var walk func(nodes []*node)
 	walk = func(nodes []*node) {
@@ -1282,7 +1314,9 @@ func (w *walker) shape(ctrl *node, loc string, change model.Change) model.Spans 
 			k := nodes[i]
 			switch k.tag {
 			case tagShapePicture:
-				w.doc.Summary.Pictures = append(w.doc.Summary.Pictures, model.Picture{Loc: loc, Ref: pictureRef(k.data)})
+				if pic != nil {
+					pic(k)
+				}
 			case tagListHeader:
 				j := i + 1
 				for ; j < len(nodes) && nodes[j].tag == tagParaHeader; j++ {
@@ -1299,12 +1333,7 @@ func (w *walker) shape(ctrl *node, loc string, change model.Change) model.Spans 
 			walk([]*node{k})
 		}
 	}
-	for _, p := range paras {
-		if sp, _ := plainText(p, nil, change); sp.Len() > 0 {
-			return joinLines(paras, change)
-		}
-	}
-	return nil
+	return paras
 }
 
 // pictureRef returns the BinItem id of HWPTAG_SHAPE_COMPONENT_PICTURE

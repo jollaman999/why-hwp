@@ -1,10 +1,14 @@
 package hwpx
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 func proofBeginXML(id, typ, command string) string {
@@ -18,8 +22,7 @@ func proofEndXML(id string) string {
 }
 
 // Marks are listed with the text they cover and the loc text gives their
-// paragraph, in cells too; the paragraph text does not change. Marks in a
-// text box are only counted.
+// paragraph, in cells and text boxes too; the paragraph text does not change.
 func TestProofMarks(t *testing.T) {
 	cell := p(ht("셀 ") + proofBeginXML("4", "SIMPLECHANGE", "$RevisionSimpleChange?나;") + ht("가") + proofEndXML("4"))
 	sec := `<hs:sec ` + ns + `>` +
@@ -42,6 +45,7 @@ func TestProofMarks(t *testing.T) {
 		{Loc: "s0/p1", Kind: "space", Command: "$RevisionSign;1;"},
 		{Loc: "s0/p2", Kind: "delete", Text: "앞 문단", Command: "$RevisionDelete;"},
 		{Loc: "s0/p4/t0/r0/c0/p0", Kind: "replace", Text: "가", Insert: "나", Command: "$RevisionSimpleChange?나;"},
+		{Loc: "s0/p5#box", Kind: "space", Command: "$RevisionSign;1;"},
 	}
 	if got := doc.Summary.ProofMarks; !reflect.DeepEqual(got, want) {
 		t.Errorf("marks\n%+v\nwant\n%+v", got, want)
@@ -51,5 +55,89 @@ func TestProofMarks(t *testing.T) {
 	}
 	if got := doc.Blocks[0].Text; got != "감리결과 등록 확인서" {
 		t.Errorf("text %q", got)
+	}
+}
+
+func parseSection(t *testing.T, body string) (*model.Document, error) {
+	t.Helper()
+	return Parse(buildHWPX(t, map[string]string{
+		"Contents/section0.xml": `<hs:sec ` + ns + `>` + body + `</hs:sec>`,
+	}, []string{"Contents/section0.xml"}))
+}
+
+// Reading the marks of a part the text leaves out changes nothing else: a
+// change marker there does not reach the text after it, and the cells of a
+// table in a caption keep the locations apply gives them.
+func TestMarksLeaveTextAlone(t *testing.T) {
+	mark := proofBeginXML("1", "LINE", "$RevisionLine;") + ht("a") + proofEndXML("1")
+	note := func(body string) string {
+		return `<hp:ctrl><hp:footNote><hp:subList>` + p(body) + `</hp:subList></hp:footNote></hp:ctrl>`
+	}
+	doc, err := parseSection(t,
+		p(note(`<hp:deleteBegin Id="1" TcId="1"/>`+mark)+ht("본문"))+
+			p(`<hp:tbl rowCnt="1" colCnt="1"><hp:caption><hp:subList>`+p(mark+`<hp:tbl rowCnt="1" colCnt="1"><hp:tr>`+tc(0, 0, p(ht("캡션 칸")+mark))+`</hp:tr></hp:tbl>`)+
+				`</hp:subList></hp:caption><hp:tr>`+tc(0, 0, p(ht("칸")))+`</hp:tr></hp:tbl>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, b := range doc.Blocks {
+		got = append(got, b.Loc+" "+b.Text)
+		if b.Spans.Changed() || b.Break != 0 {
+			t.Errorf("%s: changed", b.Loc)
+		}
+	}
+	if want := []string{"s0/p0 본문", "s0/p1 ", "s0/p1/t0/r0/c0 캡션 칸a", "s0/p1/t0/r0/c0 칸"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("blocks %q, want %q", got, want)
+	}
+	want := []model.ProofMark{
+		{Loc: "s0/p0", In: "footnote", Kind: "line", Command: "$RevisionLine;"},
+		{Loc: "s0/p1", In: "caption", Kind: "line", Text: "a", Command: "$RevisionLine;"},
+		{Loc: "s0/p1/t0/r0/c0/p0", Kind: "line", Text: "a", Command: "$RevisionLine;"},
+	}
+	if !reflect.DeepEqual(doc.Summary.ProofMarks, want) {
+		t.Errorf("marks\n%+v\nwant\n%+v", doc.Summary.ProofMarks, want)
+	}
+}
+
+// Text boxes inside one another share the location of the outermost one, and
+// nesting past the limit of xmldepth is refused.
+func TestNestedBoxMarks(t *testing.T) {
+	nest := func(n int) string {
+		body := ""
+		for range n {
+			body = `<hp:rect><hp:drawText><hp:subList>` + p(proofBeginXML("1", "SIGN", "$RevisionSign;1;")+body) + `</hp:subList></hp:drawText></hp:rect>`
+		}
+		return p(body)
+	}
+	doc, err := parseSection(t, nest(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(doc.Summary.ProofMarks); n != 100 {
+		t.Errorf("%d marks, want 100", n)
+	}
+	for _, m := range doc.Summary.ProofMarks {
+		if m.Loc != "s0/p0#box" || m.In != "" {
+			t.Fatalf("mark %+v", m)
+		}
+	}
+	if _, err := parseSection(t, nest(300)); !errors.Is(err, xmldepth.ErrTooDeep) {
+		t.Errorf("300 boxes: %v", err)
+	}
+}
+
+// Many marks over one long text must not multiply it in memory.
+func TestCoveredTextLimit(t *testing.T) {
+	long := ht(strings.Repeat("a", 1<<20))
+	begin := proofBeginXML("1", "LINE", "")
+	for _, wrap := range []string{"", "footNote"} {
+		body := p(strings.Repeat(begin, limits.Covered>>20+1) + long)
+		if wrap != "" {
+			body = p(`<hp:ctrl><hp:` + wrap + `><hp:subList>` + body + `</hp:subList></hp:` + wrap + `></hp:ctrl>`)
+		}
+		if _, err := parseSection(t, body); !errors.Is(err, limits.ErrTooLarge) {
+			t.Errorf("%q: %v", wrap, err)
+		}
 	}
 }

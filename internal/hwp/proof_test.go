@@ -1,10 +1,17 @@
 package hwp
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/jollaman999/why-hwp/internal/hwpx"
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
@@ -77,4 +84,319 @@ func TestProofMarks(t *testing.T) {
 		t.Errorf("counts %v, want %v", n, want)
 	}
 	countProof([]*node{textPara([]uint16{3, 1}, signCtrl)}, n) // cut short
+}
+
+// The test documents below are lists of paragraphs, written both as HWP
+// records and as HWPX.
+type (
+	tPara []any  // string, tDel, tMark and tObj
+	tDel  string // text of a tracked deletion
+	tMark struct{ insert, text any }
+	tObj  struct {
+		kind    string
+		paras   []tPara // of a table: one cell each
+		caption tPara
+		delEnd  bool // memo: its field end is in a tracked deletion
+	}
+)
+
+// tHWP builds the records of the paragraphs. Memo bodies are kept in memos.
+type tHWP struct{ memos []*node }
+
+func (h *tHWP) paras(ps []tPara) []*node {
+	var out []*node
+	for _, p := range ps {
+		var u []uint16
+		var tags [][3]uint32
+		var ctrls []*node
+		end := []uint16{4, 0, 0, 0, 0, 0, 0, 4}
+		str := func(s string) {
+			for _, r := range s {
+				u = append(u, uint16(r))
+			}
+		}
+		deleted := func(f func()) {
+			from := len(u)
+			f()
+			tags = append(tags, [3]uint32{rangeDelete, uint32(from), uint32(len(u))})
+		}
+		for _, x := range p {
+			switch x := x.(type) {
+			case string:
+				str(x)
+			case tDel:
+				deleted(func() { str(string(x)) })
+			case tMark:
+				f, c := revisionField(ctrlID("%%*c"), fmt.Sprintf("$RevisionSimpleChange?%s;", x.insert))
+				u, ctrls = append(u, f...), append(ctrls, c)
+				if d, ok := x.text.(tDel); ok {
+					str("x")
+					deleted(func() { str(string(d)) })
+				} else {
+					str(x.text.(string))
+				}
+				u = append(u, end...)
+			case tObj:
+				c, id, kids := h.object(x)
+				u = append(u, c, uint16(id), uint16(id>>16), 0, 0, 0, 0, c)
+				data := binary.LittleEndian.AppendUint32(nil, id)
+				if x.kind == "memo" {
+					data = append(data, make([]byte, 5+2+4)...)
+					data = binary.LittleEndian.AppendUint32(data, uint32(len(h.memos)))
+					n := binary.LittleEndian.AppendUint32(nil, uint32(len(h.memos)))
+					h.memos = append(h.memos, &node{record: record{tag: tagMemoList, data: n}, kids: kids})
+					kids = nil
+					if x.delEnd {
+						deleted(func() { u = append(u, end...) })
+					} else {
+						u = append(u, end...)
+					}
+				}
+				ctrls = append(ctrls, &node{record: record{tag: tagCtrlHeader, data: data}, kids: kids})
+			}
+		}
+		out = append(out, trackedPara(append(u, 13), tags, ctrls...))
+	}
+	return out
+}
+
+func (h *tHWP) object(o tObj) (c uint16, id uint32, kids []*node) {
+	list := &node{record: record{tag: tagListHeader}}
+	if o.caption != nil {
+		kids = append([]*node{list}, h.paras([]tPara{o.caption})...)
+	}
+	switch o.kind {
+	case "table":
+		kids = append(kids, &node{record: record{tag: tagTable, data: []byte{0, 0, 0, 0, 1, 0, byte(len(o.paras)), 0}}})
+		for i, p := range o.paras {
+			addr := make([]byte, 12)
+			addr[8] = byte(i)
+			kids = append(append(kids, &node{record: record{tag: tagListHeader, data: addr}}), h.paras([]tPara{p})...)
+		}
+		return 11, ctrlTable, kids
+	case "box":
+		comp := &node{record: record{tag: tagShapeComp}, kids: append([]*node{list}, h.paras(o.paras)...)}
+		return 11, ctrlShape, append(kids, comp)
+	case "equation":
+		return 11, ctrlID("eqed"), kids
+	case "memo":
+		return 3, fieldMemo, h.paras(o.paras)
+	}
+	kids = append([]*node{list}, h.paras(o.paras)...)
+	switch o.kind {
+	case "header":
+		return 16, ctrlHead, kids
+	case "footer":
+		return 16, ctrlFoot, kids
+	case "footNote":
+		return 17, ctrlFn, kids
+	case "endNote":
+		return 17, ctrlEn, kids
+	case "hiddenComment":
+		return 15, ctrlNote, kids
+	}
+	panic(o.kind)
+}
+
+func (h *tHWP) parse(ps []tPara) *model.Document {
+	doc := &model.Document{ProofCounts: map[string]int{}}
+	w := &walker{doc: doc}
+	roots := h.paras(ps)
+	last := roots[len(roots)-1]
+	for _, m := range h.memos {
+		body := m.kids
+		m.kids = nil
+		last.kids = append(append(last.kids, m, &node{record: record{tag: tagListHeader}}), body...)
+	}
+	w.section(0, roots)
+	countProof(roots, doc.ProofCounts)
+	w.pairMemos()
+	return doc
+}
+
+// tHWPX writes the same as HWPX. The value is the last id used.
+type tHWPX int
+
+func (h *tHWPX) del(s string) string {
+	*h++
+	return fmt.Sprintf(`<hp:deleteBegin Id="%d" TcId="1"/>%s<hp:deleteEnd Id="%[1]d" TcId="1"/>`, *h, s)
+}
+
+func (h *tHWPX) paras(ps []tPara) string {
+	var b strings.Builder
+	text := func(s string) string { return "<hp:t>" + s + "</hp:t>" }
+	for _, p := range ps {
+		b.WriteString("<hp:p><hp:run>")
+		for _, x := range p {
+			switch x := x.(type) {
+			case string:
+				b.WriteString(text(x))
+			case tDel:
+				b.WriteString(h.del(text(string(x))))
+			case tMark:
+				*h++
+				id := *h
+				cover, ok := x.text.(string)
+				if ok {
+					cover = text(cover)
+				} else {
+					cover = text("x") + h.del(text(string(x.text.(tDel))))
+				}
+				fmt.Fprintf(&b, `<hp:ctrl><hp:fieldBegin id="%d" type="PROOFREADING_MARKS_SIMPLECHANGE"><hp:parameters><hp:stringParam name="Command">$RevisionSimpleChange?%s;</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>%s<hp:ctrl><hp:fieldEnd beginIDRef="%[1]d"/></hp:ctrl>`, id, x.insert, cover)
+			case tObj:
+				b.WriteString(h.object(x))
+			}
+		}
+		b.WriteString("</hp:run></hp:p>")
+	}
+	return b.String()
+}
+
+func (h *tHWPX) object(o tObj) string {
+	list := func(ps ...tPara) string { return "<hp:subList>" + h.paras(ps) + "</hp:subList>" }
+	caption := ""
+	if o.caption != nil {
+		caption = "<hp:caption>" + list(o.caption) + "</hp:caption>"
+	}
+	switch o.kind {
+	case "table":
+		s := fmt.Sprintf(`<hp:tbl rowCnt="1" colCnt="%d">%s<hp:tr>`, len(o.paras), caption)
+		for i, p := range o.paras {
+			s += "<hp:tc>" + list(p) + fmt.Sprintf(`<hp:cellAddr colAddr="%d" rowAddr="0"/></hp:tc>`, i)
+		}
+		return s + "</hp:tr></hp:tbl>"
+	case "box":
+		return "<hp:rect><hp:drawText>" + list(o.paras...) + "</hp:drawText>" + caption + "</hp:rect>"
+	case "equation":
+		return "<hp:equation>" + caption + "</hp:equation>"
+	case "memo":
+		*h++
+		id := *h
+		end := fmt.Sprintf(`<hp:ctrl><hp:fieldEnd beginIDRef="%d"/></hp:ctrl>`, id)
+		body := list(o.paras...)
+		if o.delEnd {
+			end = h.del(end)
+		}
+		return fmt.Sprintf(`<hp:ctrl><hp:fieldBegin id="%d" type="MEMO">%s</hp:fieldBegin></hp:ctrl>`, id, body) + end
+	}
+	return "<hp:ctrl><hp:" + o.kind + ">" + list(o.paras...) + "</hp:" + o.kind + "></hp:ctrl>"
+}
+
+func (h *tHWPX) parse(t *testing.T, ps []tPara) *model.Document {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.Create("Contents/section0.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(f, `<hs:sec xmlns:hs="s" xmlns:hp="p">%s</hs:sec>`, h.paras(ps))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := hwpx.Parse(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// The marks in text boxes, headers, footers, notes, captions and memos are
+// listed at the paragraph that holds these, the same from both formats.
+func TestProofMarksOutsideText(t *testing.T) {
+	m := func(name string) tMark { return tMark{name, "글"} }
+	obj := func(kind string, ps ...tPara) tObj { return tObj{kind: kind, paras: ps} }
+	doc := []tPara{
+		{m("body"), obj("header", tPara{"앞", m("header"), "뒤"}, tPara{obj("table", tPara{m("header cell")}), obj("box", tPara{m("header box")})}), obj("footer", tPara{m("footer")})},
+		{"글", obj("footNote", tPara{tMark{"note", tDel("지움")}}), m("between"), obj("endNote", tPara{m("endnote")}), tDel("지움"), obj("hiddenComment", tPara{m("comment")})},
+		{tObj{kind: "box", caption: tPara{m("box caption")}, paras: []tPara{
+			{m("box")},
+			{"상자", obj("box", tPara{m("inner box"), obj("box", tPara{m("innermost box")})}), m("after inner box")},
+			{tObj{kind: "table", caption: tPara{m("box table caption")}, paras: []tPara{{m("box cell")}, {obj("footNote", tPara{m("box cell note")})}}}},
+		}}},
+		{tObj{kind: "table", caption: tPara{m("table caption")}, paras: []tPara{
+			{m("cell"), obj("box", tPara{m("cell box")}), obj("footNote", tPara{m("cell note")})},
+			{tObj{kind: "equation", caption: tPara{m("equation caption")}}},
+		}}},
+		{m("before memo"), obj("memo", tPara{m("memo")}, tPara{obj("table", tPara{m("memo cell")})}), m("after memo")},
+		{tObj{kind: "memo", delEnd: true, paras: []tPara{{m("deleted memo")}}}},
+		{obj("box", tPara{obj("memo", tPara{m("box memo")}), m("after box memo")})},
+	}
+	want := []string{
+		"s0/p0  body",
+		"s0/p0 header header", "s0/p0 header header cell", "s0/p0 header header box",
+		"s0/p0 footer footer",
+		"s0/p1 footnote note: x",
+		"s0/p1  between",
+		"s0/p1 endnote endnote", "s0/p1 comment comment",
+		"s0/p2#box  box", "s0/p2#box  inner box", "s0/p2#box  innermost box", "s0/p2#box  after inner box",
+		"s0/p2#box caption box table caption", "s0/p2#box  box cell", "s0/p2#box footnote box cell note",
+		"s0/p2 caption box caption",
+		"s0/p3 caption table caption",
+		"s0/p3/t0/r0/c0/p0  cell", "s0/p3/t0/r0/c0#box  cell box", "s0/p3/t0/r0/c0/p0 footnote cell note",
+		"s0/p3/t0/r0/c1/p0 caption equation caption",
+		"s0/p4  before memo", "s0/p4 memo memo", "s0/p4 memo memo cell", "s0/p4  after memo",
+		"s0/p5 memo deleted memo: ",
+		"s0/p6#box memo box memo", "s0/p6#box  after box memo",
+	}
+	list := func(d *model.Document) (out []string) {
+		for _, m := range d.Summary.ProofMarks {
+			s := m.Loc + " " + m.In + " " + m.Insert
+			if m.Text != "글" {
+				s += ": " + m.Text
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	fromHWP, fromHWPX := new(tHWP).parse(doc), new(tHWPX).parse(t, doc)
+	for name, d := range map[string]*model.Document{"hwp": fromHWP, "hwpx": fromHWPX} {
+		if got := list(d); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: marks\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if n := d.ProofCounts["SIMPLECHANGE"]; n != len(want) {
+			t.Errorf("%s: %d marks counted, want %d", name, n, len(want))
+		}
+	}
+	if !reflect.DeepEqual(fromHWP.Summary.ProofMarks, fromHWPX.Summary.ProofMarks) {
+		t.Errorf("hwp and hwpx differ\n%+v\n%+v", fromHWP.Summary.ProofMarks, fromHWPX.Summary.ProofMarks)
+	}
+	if got, want := fromHWP.Summary.Memos, fromHWPX.Summary.Memos; len(got) != 2 || !reflect.DeepEqual(got, want) {
+		t.Errorf("memos %+v, want %+v", got, want)
+	}
+}
+
+// A memo in a memo, which Hancom Office does not make, is left to the count.
+func TestMemoInMemo(t *testing.T) {
+	inner := tObj{kind: "memo", paras: []tPara{{tMark{"inner", "b"}}}}
+	d := new(tHWP).parse([]tPara{{tObj{kind: "memo", paras: []tPara{{tMark{"outer", "a"}, inner}, {inner}}}}, {"x"}})
+	if got := d.Summary.ProofMarks; len(got) != 1 || got[0].Insert != "outer" || d.ProofCounts["SIMPLECHANGE"] != 3 {
+		t.Errorf("marks %+v, counts %v", got, d.ProofCounts)
+	}
+}
+
+func TestCoveredTextLimit(t *testing.T) {
+	sign, ctrl := revisionField(ctrlID("%%*L"), "")
+	var u []uint16
+	var ctrls []*node
+	for range limits.Covered>>20 + 1 {
+		u, ctrls = append(u, sign...), append(ctrls, ctrl)
+	}
+	u = append(u, units(strings.Repeat("a", 1<<20))...)
+	w := &walker{doc: &model.Document{}}
+	w.section(0, []*node{textPara(u, ctrls...)})
+	if w.covered <= limits.Covered {
+		t.Errorf("covered %d", w.covered)
+	}
+	size := 0
+	for _, m := range w.doc.Summary.ProofMarks {
+		size += len(m.Text)
+	}
+	if size > limits.Covered || !errors.Is(limits.ErrCovered, limits.ErrTooLarge) {
+		t.Errorf("%d bytes kept", size)
+	}
 }

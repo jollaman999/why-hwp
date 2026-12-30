@@ -57,3 +57,18 @@ func TestSpansFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkPlace(t *testing.T) {
+	p := MarkPlace{Loc: "s0/p1"}
+	for _, c := range []struct{ got, want MarkPlace }{
+		{p.Box(), MarkPlace{"s0/p1#box", ""}},
+		{p.Box().Box(), MarkPlace{"s0/p1#box", ""}},
+		{p.Box().Enter(InFootnote), MarkPlace{"s0/p1#box", "footnote"}},
+		{p.Enter(InHeader), MarkPlace{"s0/p1", "header"}},
+		{p.Enter(InHeader).Box().Enter(InCaption), MarkPlace{"s0/p1", "header"}},
+	} {
+		if c.got != c.want {
+			t.Errorf("%+v, want %+v", c.got, c.want)
+		}
+	}
+}

@@ -5,7 +5,10 @@ import "strings"
 // ProofMark is one proofreading mark (교정 부호) of Hancom Office: a field
 // that shows a correction on top of the text without changing the text.
 type ProofMark struct {
-	Loc  string `json:"loc"`  // paragraph the mark starts in
+	Loc string `json:"loc"` // paragraph the mark starts in, see MarkPlace
+	// In is the part of that paragraph the mark is in when that is not its
+	// text or a text box, one of the In constants.
+	In   string `json:"in,omitempty"`
 	Kind string `json:"kind"` // see NewProofMark
 	// Text is the text the mark covers in that paragraph, in the accepted
 	// view; empty for a mark that points between two characters.
@@ -16,6 +19,55 @@ type ProofMark struct {
 	// Command is the field command as stored. It tells apart the marks of
 	// kind "sign", whose number is not known to why-hwp.
 	Command string `json:"command,omitempty"`
+}
+
+// The parts of a paragraph that hold text of their own and are not in the
+// text of the document.
+const (
+	InHeader   = "header"
+	InFooter   = "footer"
+	InFootnote = "footnote"
+	InEndnote  = "endnote"
+	InCaption  = "caption"
+	InComment  = "comment" // hidden comment (숨은 설명)
+	InMemo     = "memo"
+)
+
+// MarkPlace is where a proofreading mark is. Loc is the location of the
+// top-level or cell paragraph that holds it, followed by BoxSuffix when it is
+// in a text box of that paragraph. In is set when it is in a part that the
+// text leaves out. For parts inside one another only the outermost counts, so
+// a place does not grow with the nesting: a caption in a header is in the
+// header, and so is a text box there.
+type MarkPlace struct{ Loc, In string }
+
+// Enter returns the place of the part named in that is at p.
+func (p MarkPlace) Enter(in string) MarkPlace {
+	if p.In == "" {
+		p.In = in
+	}
+	return p
+}
+
+// Box returns the place of a text box that is at p.
+func (p MarkPlace) Box() MarkPlace {
+	if p.In == "" && !strings.HasSuffix(p.Loc, BoxSuffix) {
+		p.Loc += BoxSuffix
+	}
+	return p
+}
+
+// Mark is NewProofMark for a mark at p.
+func (p MarkPlace) Mark(typ, command string) ProofMark {
+	m := NewProofMark(p.Loc, typ, command)
+	m.In = p.In
+	return m
+}
+
+// SamePlace reports whether m and o are both in the text of paragraphs, both
+// in text boxes or both in the same part that the text leaves out.
+func (m ProofMark) SamePlace(o ProofMark) bool {
+	return m.In == o.In && strings.HasSuffix(m.Loc, BoxSuffix) == strings.HasSuffix(o.Loc, BoxSuffix)
 }
 
 // ProofTypePrefix starts the hp:fieldBegin type of every proofreading mark.

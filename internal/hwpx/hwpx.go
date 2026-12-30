@@ -63,12 +63,13 @@ func Parse(zr *zip.Reader) (*model.Document, error) {
 	}
 
 	var tally model.ChangeTally
+	var covered int64
 	for i, name := range pkg.sections {
 		f := files[name]
 		if f == nil {
 			return nil, fmt.Errorf("%s: listed in content.hpf but missing", name)
 		}
-		if err := readSection(f, i, doc); err != nil {
+		if err := readSection(f, i, doc, &covered); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		err := changeMarks(f, doc, func(deleted bool, tc string) {
@@ -364,13 +365,15 @@ func scanMarks(r io.Reader, proofs map[string]int, each func(deleted bool, tc st
 	}
 }
 
-func readSection(f *zip.File, sec int, doc *model.Document) error {
+// readSection reads section sec into doc. covered counts the text that the
+// proofreading marks of the document cover.
+func readSection(f *zip.File, sec int, doc *model.Document, covered *int64) error {
 	dec, closer, err := openXML(f)
 	if err != nil {
 		return err
 	}
 	defer closer.Close()
-	w := &walker{dec: dec, doc: doc, memos: map[string]int{}}
+	w := &walker{dec: dec, doc: doc, memos: map[string]memoRef{}, covered: covered}
 	prev := noPara
 	p := 0
 	root := false
@@ -403,6 +406,9 @@ func readSection(f *zip.File, sec int, doc *model.Document) error {
 		p++
 		if err := w.block(se, loc, model.KindPara, &prev); err != nil {
 			return err
+		}
+		if *covered > limits.Covered {
+			return limits.ErrCovered
 		}
 	}
 }
@@ -473,17 +479,28 @@ func (w *walker) block(se xml.StartElement, loc string, kind model.Kind, prev *p
 type walker struct {
 	dec   *xmldepth.Decoder
 	doc   *model.Document
-	cells int            // counter for unique placeholder locations
-	memos map[string]int // index in Summary.Memos by the id of the memo's fieldBegin
+	cells int                // counter for unique placeholder locations
+	memos map[string]memoRef // by the id of the memo's fieldBegin
 
+	covered *int64 // see limits.Covered
+
+	track
+
+	params map[string]string // where flatten puts the field's hp:stringParam values; nil when not wanted
+}
+
+// memoRef is a memo and the proofreading marks in it: the indexes in
+// Summary.Memos and Summary.ProofMarks.
+type memoRef struct{ memo, marks, marksEnd int }
+
+// track is the state of the tracked changes at the current position.
+type track struct {
 	ins, del int          // open insertion and deletion ranges
 	brk      model.Change // changes that took the current paragraph's break
 	delEnd   bool         // a deletion ended in the current paragraph with no content after it
 	insOpen  bool         // the last token that counts was an hp:insertBegin
 	insEnd   bool         // an empty insertion ended in it with no content after it
 	cover    model.Change // changes that cover all content seen in the current paragraph
-
-	params map[string]string // where flatten puts the field's hp:stringParam values; nil when not wanted
 }
 
 // paraText is the text of one hp:p.
@@ -579,6 +596,8 @@ func (w *walker) para(loc string) (paraText, error) {
 	depth := 0
 	inRun := false
 	var proofs []openProof
+	at := model.MarkPlace{Loc: loc}
+	part, partDepth := "", 0 // the open element of markParts, and its depth
 	for {
 		tok, err := w.dec.Token()
 		if err != nil {
@@ -605,7 +624,7 @@ func (w *walker) para(loc string) (paraText, error) {
 				}
 				continue
 			case "tbl":
-				if err := w.table(fmt.Sprintf("%s/t%d", loc, tables), t); err != nil {
+				if err := w.table(fmt.Sprintf("%s/t%d", loc, tables), t, at); err != nil {
 					return paraText{}, err
 				}
 				tables++
@@ -614,7 +633,8 @@ func (w *walker) para(loc string) (paraText, error) {
 				if attr(t, "type") == "MEMO" {
 					cover := w.cover
 					w.params = map[string]string{}
-					text, err := w.flatten()
+					mark := len(w.doc.Summary.ProofMarks)
+					text, err := w.flatten(at.Enter(model.InMemo), nil)
 					params := w.params
 					w.params = nil
 					w.cover = cover
@@ -622,12 +642,12 @@ func (w *walker) para(loc string) (paraText, error) {
 						return paraText{}, err
 					}
 					author, date := memoOrigin(params)
-					w.memos[attr(t, "id")] = len(w.doc.Summary.Memos)
+					w.memos[attr(t, "id")] = memoRef{len(w.doc.Summary.Memos), mark, len(w.doc.Summary.ProofMarks)}
 					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
 					continue
 				}
 				if typ := ProofType(t); typ != "" {
-					o, err := w.proofBegin(t, typ, loc, sp.Len())
+					o, err := w.proofBegin(t, typ, at, sp.Len())
 					if err != nil {
 						return paraText{}, err
 					}
@@ -638,20 +658,25 @@ func (w *walker) para(loc string) (paraText, error) {
 				if id := attr(t, "beginIDRef"); id != "" {
 					proofs = w.proofEnd(proofs, id, sp)
 				}
-				if i, ok := w.memos[attr(t, "beginIDRef")]; ok {
-					w.doc.Summary.Memos[i].End = model.MemoEndFound
+				if m, ok := w.memos[attr(t, "beginIDRef")]; ok {
+					w.doc.Summary.Memos[m.memo].End = model.MemoEndFound
 					if w.change()&model.Deleted != 0 {
-						w.doc.Summary.Memos[i].Text = ""
+						w.doc.Summary.Memos[m.memo].Text = ""
+						for i := m.marks; i < m.marksEnd; i++ {
+							w.doc.Summary.ProofMarks[i].Text = ""
+						}
+						m.marksEnd = m.marks
+						w.memos[attr(t, "beginIDRef")] = m
 					}
 				}
 			case "pic":
-				if err := w.pic(loc); err != nil {
+				if err := w.pic(at); err != nil {
 					return paraText{}, err
 				}
 				continue
 			case "drawText":
 				c := w.change()
-				text, err := w.flatten()
+				text, err := w.flatten(at.Box(), nil)
 				if err != nil {
 					return paraText{}, err
 				}
@@ -665,10 +690,17 @@ func (w *walker) para(loc string) (paraText, error) {
 			case "subList":
 				// Header, footer, footnote, endnote, hidden comment and
 				// caption bodies are not part of the paragraph text.
-				if err := w.dec.Skip(); err != nil {
+				if part == "" {
+					if err := w.dec.Skip(); err != nil {
+						return paraText{}, err
+					}
+				} else if err := w.marks(at.Enter(part), nil); err != nil {
 					return paraText{}, err
 				}
 				continue
+			}
+			if in := markParts[t.Name.Local]; in != "" && part == "" {
+				part, partDepth = in, depth
 			}
 			depth++
 		case xml.EndElement:
@@ -681,6 +713,9 @@ func (w *walker) para(loc string) (paraText, error) {
 				}, nil
 			}
 			depth--
+			if depth == partDepth {
+				part = ""
+			}
 		}
 	}
 }
@@ -695,8 +730,14 @@ func isObject(local string) bool {
 	return true
 }
 
-// text appends the content of one hp:t.
-func (w *walker) text(sp *model.Spans) error {
+// text appends the content of one hp:t to each of sps.
+func (w *walker) text(sps ...*model.Spans) error {
+	add := func(s string) {
+		c := w.content()
+		for _, sp := range sps {
+			sp.Add(s, c)
+		}
+	}
 	for {
 		tok, err := w.dec.Token()
 		if err != nil {
@@ -705,19 +746,19 @@ func (w *walker) text(sp *model.Spans) error {
 		switch t := tok.(type) {
 		case xml.CharData:
 			if len(t) > 0 {
-				sp.Add(string(t), w.content())
+				add(string(t))
 			}
 		case xml.StartElement:
 			if !w.marker(t) {
 				switch t.Name.Local {
 				case "tab":
-					sp.Add("\t", w.content())
+					add("\t")
 				case "lineBreak":
-					sp.Add("\n", w.content())
+					add("\n")
 				case "nbSpace", "fwSpace":
-					sp.Add(" ", w.content())
+					add(" ")
 				case "hyphen":
-					sp.Add("-", w.content())
+					add("-")
 				}
 			}
 			if err := w.dec.Skip(); err != nil {
@@ -768,8 +809,11 @@ func memoOrigin(params map[string]string) (author, date string) {
 }
 
 // flatten returns the text of every hp:t inside the current element, one
-// line per paragraph, ignoring tables and nested lists.
-func (w *walker) flatten() (model.Spans, error) {
+// line per paragraph, ignoring tables, and adds the proofreading marks in the
+// element, those in tables too, as marks at the place at. When cells is not nil,
+// tables are read as part of the element and it is called for each hp:tr and
+// hp:tc in them; it reports whether it read the element.
+func (w *walker) flatten(at model.MarkPlace, cells func(xml.StartElement) (bool, error)) (model.Spans, error) {
 	saveBrk := w.brk
 	defer func() { w.brk, w.delEnd, w.insEnd = saveBrk, false, false }()
 	delEnd := false // see paraText, of the last paragraph
@@ -786,6 +830,9 @@ func (w *walker) flatten() (model.Spans, error) {
 	var brk model.Change
 	depth := 0
 	inPara := 0
+	open := []ownText{{}} // the open paragraphs, after one for what is in none
+	outer := at
+	part := -1 // depth of the open element that at is the place of, -1 when at is outer
 	for {
 		tok, err := w.dec.Token()
 		if err != nil {
@@ -801,15 +848,40 @@ func (w *walker) flatten() (model.Spans, error) {
 			}
 			switch t.Name.Local {
 			case "t":
-				if err := w.text(&line); err != nil {
+				if err := w.text(&line, &open[len(open)-1].sp); err != nil {
 					return nil, err
 				}
 				continue
 			case "tbl":
-				if err := w.dec.Skip(); err != nil {
-					return nil, err
+				if cells == nil {
+					if err := w.marks(at, nil); err != nil {
+						return nil, err
+					}
+					continue
 				}
-				continue
+			case "tr", "tc":
+				if cells != nil {
+					if read, err := cells(t); err != nil {
+						return nil, err
+					} else if read {
+						continue
+					}
+				}
+			case "fieldBegin":
+				if typ := ProofType(t); typ != "" {
+					p := &open[len(open)-1]
+					o, err := w.proofBegin(t, typ, at, p.sp.Len())
+					if err != nil {
+						return nil, err
+					}
+					p.proofs = append(p.proofs, o)
+					continue
+				}
+			case "fieldEnd":
+				if id := attr(t, "beginIDRef"); id != "" {
+					p := &open[len(open)-1]
+					p.proofs = w.proofEnd(p.proofs, id, p.sp)
+				}
 			case "stringParam":
 				if w.params != nil && inPara == 0 {
 					s, err := w.charData()
@@ -825,18 +897,35 @@ func (w *walker) flatten() (model.Spans, error) {
 				}
 				w.delEnd, w.insEnd = false, false
 				inPara++
+				open = append(open, ownText{})
+			}
+			if part < 0 {
+				in := markParts[t.Name.Local]
+				if t.Name.Local == "fieldBegin" && attr(t, "type") == "MEMO" {
+					in = model.InMemo
+				}
+				if in != "" {
+					at, part = at.Enter(in), depth
+				}
 			}
 			depth++
 		case xml.EndElement:
 			if depth == 0 {
+				w.proofEnd(open[0].proofs, "", open[0].sp)
 				if line.Len() > 0 {
 					addLine(brk)
 				}
 				return out, nil
 			}
 			depth--
+			if depth == part {
+				at, part = outer, -1
+			}
 			if t.Name.Local == "p" && inPara > 0 {
 				inPara--
+				p := open[len(open)-1]
+				open = open[:len(open)-1]
+				w.proofEnd(p.proofs, "", p.sp)
 				addLine(brk)
 				brk = w.endBreak()
 				delEnd = w.delEnd && brk&model.Deleted == 0
@@ -846,7 +935,7 @@ func (w *walker) flatten() (model.Spans, error) {
 	}
 }
 
-func (w *walker) pic(loc string) error {
+func (w *walker) pic(at model.MarkPlace) error {
 	ref := ""
 	depth := 0
 	for {
@@ -856,13 +945,19 @@ func (w *walker) pic(loc string) error {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Local == "caption" {
+				if err := w.marks(at.Enter(model.InCaption), nil); err != nil {
+					return err
+				}
+				continue
+			}
 			if t.Name.Local == "img" && ref == "" {
 				ref = attr(t, "binaryItemIDRef")
 			}
 			depth++
 		case xml.EndElement:
 			if depth == 0 {
-				w.doc.Summary.Pictures = append(w.doc.Summary.Pictures, model.Picture{Loc: loc, Ref: ref})
+				w.doc.Summary.Pictures = append(w.doc.Summary.Pictures, model.Picture{Loc: at.Loc, Ref: ref})
 				return nil
 			}
 			depth--
@@ -870,11 +965,27 @@ func (w *walker) pic(loc string) error {
 	}
 }
 
-func (w *walker) table(loc string, start xml.StartElement) error {
+// table reads the hp:tbl that start starts, anchored at the place at, and adds
+// its cells as blocks.
+func (w *walker) table(loc string, start xml.StartElement, at model.MarkPlace) error {
 	rows, _ := strconv.Atoi(attr(start, "rowCnt"))
 	cols, _ := strconv.Atoi(attr(start, "colCnt"))
 	w.doc.Summary.Tables = append(w.doc.Summary.Tables, model.Table{Loc: loc, Rows: rows, Cols: cols})
 	row, col := -1, 0
+	cells := func(t xml.StartElement) (bool, error) {
+		switch t.Name.Local {
+		case "tr":
+			row++
+			col = 0
+		case "tc":
+			if err := w.cell(loc, row, col); err != nil {
+				return false, err
+			}
+			col++
+			return true, nil
+		}
+		return false, nil
+	}
 	depth := 0
 	for {
 		tok, err := w.dec.Token()
@@ -883,15 +994,16 @@ func (w *walker) table(loc string, start xml.StartElement) error {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			switch t.Name.Local {
-			case "tr":
-				row++
-				col = 0
-			case "tc":
-				if err := w.cell(loc, row, col); err != nil {
+			if t.Name.Local == "caption" {
+				// apply numbers the cells of a table in a caption like this too.
+				if err := w.marks(at.Enter(model.InCaption), cells); err != nil {
 					return err
 				}
-				col++
+				continue
+			}
+			if read, err := cells(t); err != nil {
+				return err
+			} else if read {
 				continue
 			}
 			depth++
@@ -975,7 +1087,11 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 				fix(&doc.Summary.Memos[i].Loc)
 			}
 			for i := pri; i < len(doc.Summary.ProofMarks); i++ {
-				fix(&doc.Summary.ProofMarks[i].Loc)
+				m := &doc.Summary.ProofMarks[i]
+				if paras == 1 && m.Loc == only+model.BoxSuffix {
+					m.Loc = ph + model.BoxSuffix
+				}
+				fix(&m.Loc)
 			}
 			for i := pi; i < len(doc.Summary.Pictures); i++ {
 				fix(&doc.Summary.Pictures[i].Loc)

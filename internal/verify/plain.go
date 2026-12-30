@@ -109,9 +109,13 @@ func (r *Report) WritePlain(w io.Writer) error {
 				if f.Severity != Violation {
 					note = "  [allowed by -allow]"
 				}
-				ew.printf("%s %s at %s is gone or changed: %s%s\n", mark(f.Severity), what, f.Loc, lineEscaper.Replace(f.Orig), note)
+				loc := f.Loc
+				if f.In != "" {
+					loc += " (" + f.In + ")"
+				}
+				ew.printf("%s %s at %s is gone or changed: %s%s\n", mark(f.Severity), what, loc, lineEscaper.Replace(f.Orig), note)
 			case "proofMarks":
-				ew.printf("%s proofreading marks in text boxes, notes, headers, footers and memos %s -> %s\n", mark(f.Severity), f.Orig, f.New)
+				ew.printf("%s proofreading marks that info does not list %s -> %s\n", mark(f.Severity), f.Orig, f.New)
 			case "memoEnd":
 				ew.printf("%s memo at %s lost its field end: %s\n", mark(f.Severity), f.Loc, lineEscaper.Replace(f.Orig))
 			case "table":

@@ -181,7 +181,7 @@ func TestParaText(t *testing.T) {
 		{record: record{tag: tagCtrlHeader, level: 1, data: field}},
 	}}
 	w := &walker{doc: &model.Document{}}
-	if got := w.para(para, nil, "s0/p0"); got.spans.Text(model.ViewAccepted) != "A\tB\nC- DE\U0001F600" || got.box != nil || got.spans.Changed() {
+	if got := w.para(para, nil, "s0/p0", "s0/p0#box"); got.spans.Text(model.ViewAccepted) != "A\tB\nC- DE\U0001F600" || got.box != nil || got.spans.Changed() {
 		t.Errorf("para = %+v", got)
 	}
 	if len(w.memoAnchors) != 1 || w.memoAnchors[0].num != 7 || w.doc.Summary.Memos[0].Loc != "s0/p0" {

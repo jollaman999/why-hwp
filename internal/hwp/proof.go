@@ -3,6 +3,7 @@ package hwp
 import (
 	"encoding/binary"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
@@ -57,6 +58,20 @@ func proofField(id uint32, ctrl *node) (typ, command string) {
 	return typ, command
 }
 
+// proofBegin adds the mark that the field start character with the given id
+// and its CTRL_HEADER make, if they make one, to the summary and to open. Its
+// field is on top of w.openFields, and t has the text before it.
+func (w *walker) proofBegin(open []openProof, id uint32, ctrl *node, at model.MarkPlace, t *textBuilder) []openProof {
+	typ, command := proofField(id, ctrl)
+	if typ == "" {
+		return open
+	}
+	sum := &w.doc.Summary
+	open = append(open, openProof{len(w.openFields), len(sum.ProofMarks), t.spans().Len()})
+	sum.ProofMarks = append(sum.ProofMarks, at.Mark(typ, command))
+	return open
+}
+
 // proofEnd closes the innermost open mark when its field is the one opened
 // last, and gives it the text from its start on.
 func (w *walker) proofEnd(open []openProof, sp model.Spans) []openProof {
@@ -69,7 +84,113 @@ func (w *walker) proofEnd(open []openProof, sp model.Spans) []openProof {
 }
 
 func (w *walker) proofText(o openProof, sp model.Spans) {
-	w.doc.Summary.ProofMarks[o.idx].Text = sp.From(o.from).Text(model.ViewAccepted)
+	if w.covered += int64(sp.Len() - o.from); w.covered <= limits.Covered {
+		w.doc.Summary.ProofMarks[o.idx].Text = sp.From(o.from).Text(model.ViewAccepted)
+	}
+}
+
+// listMarks adds the proofreading marks in a paragraph list that is not part
+// of the text, and those in the objects of its paragraphs, as marks at the
+// place at. outer is the change of the object the list is in. Fields of the
+// list pair among themselves.
+func (w *walker) listMarks(paras []*node, at model.MarkPlace, outer model.Change) {
+	fields := w.openFields
+	w.openFields = nil
+	for _, n := range paras {
+		cs := paraChanges(n)
+		cs.outer = outer
+		var t textBuilder
+		var proofs []openProof
+		readText(n, cs, &t, func(c uint16, id uint32, ctrl *node, ch model.Change) {
+			switch c {
+			case 4:
+				proofs = w.proofEnd(proofs, t.spans())
+				w.fieldEnd(ch)
+				return
+			case 3:
+				w.openFields = append(w.openFields, -1)
+				proofs = w.proofBegin(proofs, id, ctrl, at, &t)
+				if ctrl != nil && id == fieldMemo {
+					w.memoAnchor(at, ctrl, ch)
+				}
+				return
+			}
+			if ctrl != nil {
+				w.ctrlMarks(c, ctrl, at, ch)
+			}
+		})
+		sp := t.spans()
+		for _, o := range proofs {
+			w.proofText(o, sp)
+		}
+	}
+	w.openFields = fields
+}
+
+// ctrlParts names the controls whose paragraphs are not part of the text.
+var ctrlParts = map[uint32]string{
+	ctrlHead: model.InHeader,
+	ctrlFoot: model.InFooter,
+	ctrlFn:   model.InFootnote,
+	ctrlEn:   model.InEndnote,
+	ctrlNote: model.InComment,
+}
+
+// ctrlMarks adds the proofreading marks in the paragraph lists of a control
+// with the character code c in a paragraph at the place at: a header, footer,
+// note or hidden comment, or the captions, cells and text boxes of an object.
+// The order is that of HWPX. change is the change of the control.
+func (w *walker) ctrlMarks(c uint16, ctrl *node, at model.MarkPlace, change model.Change) {
+	id := ctrlHeaderID(ctrl)
+	if in := ctrlParts[id]; in != "" {
+		w.listMarks(paraNodes(ctrl.kids), at.Enter(in), change)
+		return
+	}
+	if c != 11 {
+		return
+	}
+	if id == ctrlShape {
+		w.listMarks(boxParas(ctrl, nil), at.Box(), change)
+	}
+	w.captionMarks(ctrl, at, change)
+	if id == ctrlTable {
+		_, cells := splitCaption(ctrl)
+		for i := 0; i < len(cells); i++ {
+			j := i
+			for j < len(cells) && cells[j].tag == tagParaHeader {
+				j++
+			}
+			w.listMarks(cells[i:j], at, change)
+			i = j
+		}
+	}
+}
+
+// captionMarks adds the proofreading marks in the caption of the object ctrl.
+func (w *walker) captionMarks(ctrl *node, at model.MarkPlace, change model.Change) {
+	caption, _ := splitCaption(ctrl)
+	w.listMarks(paraNodes(caption), at.Enter(model.InCaption), change)
+}
+
+// splitCaption divides the records under an object control into those of the
+// caption, which come first, and those from the TABLE record of a table on.
+func splitCaption(ctrl *node) (caption, cells []*node) {
+	for i, k := range ctrl.kids {
+		if k.tag == tagTable {
+			return ctrl.kids[:i], ctrl.kids[i:]
+		}
+	}
+	return ctrl.kids, nil
+}
+
+func paraNodes(nodes []*node) []*node {
+	var paras []*node
+	for _, n := range nodes {
+		if n.tag == tagParaHeader {
+			paras = append(paras, n)
+		}
+	}
+	return paras
 }
 
 // countProof adds the proofreading marks of every paragraph under nodes,

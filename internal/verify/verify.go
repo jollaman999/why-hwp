@@ -208,6 +208,7 @@ type Change struct {
 type Finding struct {
 	What     string   `json:"what"` // memo, memoEnd, proofMark, proofMarks, tables, table, pictures, trackChanges
 	Loc      string   `json:"loc,omitempty"`
+	In       string   `json:"in,omitempty"` // proofMark: see model.ProofMark
 	Orig     string   `json:"orig"`
 	New      string   `json:"new"`
 	Severity Severity `json:"severity"`
@@ -411,8 +412,10 @@ func (r *Report) preservation(orig, cur *model.Document, pairs []pair, allow *Al
 }
 
 // proofMarks flags proofreading marks the new document lost. A mark is found
-// again by its kind and the text it carries, first with the same text under
-// it. Marks info does not list, such as those in a text box, are counted.
+// again in the same kind of place by its kind and the text it carries, first
+// with the same text under it. The marks a reader counts but cannot list, see
+// model.Document.ProofCounts, are compared by their number. A memo that may be
+// gone may take its marks with it.
 func (r *Report) proofMarks(orig, cur *model.Document, allow *AllowList) {
 	marks := func(d *model.Document) (list []model.ProofMark, unlisted int) {
 		for _, n := range d.ProofCounts {
@@ -426,7 +429,7 @@ func (r *Report) proofMarks(orig, cur *model.Document, allow *AllowList) {
 	used := make([]bool, len(nlist))
 	find := func(m model.ProofMark, text bool) bool {
 		for i, n := range nlist {
-			if !used[i] && n.Kind == m.Kind && n.Insert == m.Insert && (!text || n.Text == m.Text) {
+			if !used[i] && n.Kind == m.Kind && n.Insert == m.Insert && n.SamePlace(m) && (!text || n.Text == m.Text) {
 				used[i] = true
 				return true
 			}
@@ -444,7 +447,7 @@ func (r *Report) proofMarks(orig, cur *model.Document, allow *AllowList) {
 			continue
 		}
 		sev := Violation
-		if allow.MatchProof(m.Loc) {
+		if allow.MatchProof(m.Loc) || m.In == model.InMemo && allow.MatchMemo(m.Loc) {
 			sev = Info
 		}
 		what := m.Kind
@@ -454,7 +457,7 @@ func (r *Report) proofMarks(orig, cur *model.Document, allow *AllowList) {
 		if m.Insert != "" {
 			what += " -> " + m.Insert
 		}
-		r.Preserved = append(r.Preserved, Finding{What: "proofMark", Loc: m.Loc, Orig: what, Severity: sev})
+		r.Preserved = append(r.Preserved, Finding{What: "proofMark", Loc: m.Loc, In: m.In, Orig: what, Severity: sev})
 	}
 	if nhidden < ohidden {
 		r.Preserved = append(r.Preserved, Finding{What: "proofMarks", Orig: fmt.Sprint(ohidden), New: fmt.Sprint(nhidden), Severity: Violation})

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jollaman999/why-hwp/internal/model"
 )
 
 // Marks added by apply are listed by info, and convert warns only when the
@@ -86,6 +88,25 @@ func TestProofMarksSurviveConversion(t *testing.T) {
 			t.Errorf("%s: marks %s\nwant %s", name, got, want)
 		}
 		from = to
+	}
+}
+
+// Only a mark outside the text of a paragraph says where it is.
+func TestPrintProofMarks(t *testing.T) {
+	var b strings.Builder
+	printProofMarks(&b, []model.ProofMark{
+		{Loc: "s0/p1", Kind: "replace", Text: "가", Insert: "나"},
+		{Loc: "s0/p1#box", Kind: "space"},
+		{Loc: "s0/p1", In: "header", Kind: "join", Text: "가 나"},
+		{Loc: "s0/p2", In: "memo", Kind: "sign", Command: "$RevisionSign;3;"},
+	})
+	want := "proof marks    4\n" +
+		"  s0/p1\treplace\t가 -> 나\n" +
+		"  s0/p1#box\tspace\t\n" +
+		"  s0/p1\tjoin (header)\t가 나\n" +
+		"  s0/p2\tsign $RevisionSign;3; (memo)\t\n"
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
 }
 

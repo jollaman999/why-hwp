@@ -13,13 +13,17 @@ import (
 )
 
 // printProofMarks writes the proofreading marks part of info: one line per
-// mark with its loc, kind, the text it covers and the text it carries.
+// mark with its loc, kind, the part of the paragraph it is in when that is not
+// the text, the text it covers and the text it carries.
 func printProofMarks(w io.Writer, marks []model.ProofMark) {
 	fmt.Fprintf(w, "proof marks    %d\n", len(marks))
 	for _, m := range marks {
 		kind := oneLine(m.Kind)
 		if m.Kind == "sign" {
 			kind += " " + oneLine(m.Command)
+		}
+		if m.In != "" {
+			kind += " (" + m.In + ")"
 		}
 		line := fmt.Sprintf("  %s\t%s\t%s", m.Loc, kind, oneLine(m.Text))
 		if m.Insert != "" {

@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"strings"
 
+	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
 )
 
@@ -24,15 +25,43 @@ func ProofType(se xml.StartElement) string {
 	return typ
 }
 
+// markParts names the elements whose paragraphs are not part of the text.
+var markParts = map[string]string{
+	"header":        model.InHeader,
+	"footer":        model.InFooter,
+	"footNote":      model.InFootnote,
+	"endNote":       model.InEndnote,
+	"hiddenComment": model.InComment,
+	"caption":       model.InCaption,
+}
+
+// marks reads the rest of the current element, whose paragraphs are not part
+// of the text, and adds the proofreading marks in it. It leaves the state of
+// the tracked changes as it was. cells is as in flatten.
+func (w *walker) marks(at model.MarkPlace, cells func(xml.StartElement) (bool, error)) error {
+	track, params := w.track, w.params
+	w.params = nil
+	_, err := w.flatten(at, cells)
+	w.track, w.params = track, params
+	return err
+}
+
+// ownText is what flatten keeps of an open paragraph: its text without that
+// of objects in it, and its open marks.
+type ownText struct {
+	sp     model.Spans
+	proofs []openProof
+}
+
 // proofBegin reads the rest of the hp:fieldBegin se of a proofreading mark
 // of type typ and adds the mark. from is the length of the text before it.
-func (w *walker) proofBegin(se xml.StartElement, typ, loc string, from int) (openProof, error) {
+func (w *walker) proofBegin(se xml.StartElement, typ string, at model.MarkPlace, from int) (openProof, error) {
 	command, err := FieldCommand(w.dec)
 	if err != nil {
 		return openProof{}, unexpected(err)
 	}
 	sum := &w.doc.Summary
-	sum.ProofMarks = append(sum.ProofMarks, model.NewProofMark(loc, typ, command))
+	sum.ProofMarks = append(sum.ProofMarks, at.Mark(typ, command))
 	return openProof{id: attr(se, "id"), idx: len(sum.ProofMarks) - 1, from: from}, nil
 }
 
@@ -46,7 +75,9 @@ func (w *walker) proofEnd(open []openProof, id string, sp model.Spans) []openPro
 			left = append(left, o)
 			continue
 		}
-		w.doc.Summary.ProofMarks[o.idx].Text = sp.From(o.from).Text(model.ViewAccepted)
+		if *w.covered += int64(sp.Len() - o.from); *w.covered <= limits.Covered {
+			w.doc.Summary.ProofMarks[o.idx].Text = sp.From(o.from).Text(model.ViewAccepted)
+		}
 	}
 	return left
 }
