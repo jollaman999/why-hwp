@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jollaman999/why-hwp/internal/extract"
 	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/model"
 )
@@ -968,6 +970,184 @@ func TestInsertBeforeDeletedLast(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// deleteList is one of the lists of deleteDoc: the paragraphs A to D as the
+// whole of a cell, as the whole of a text box or at the end of the section.
+type deleteList struct {
+	name string
+	loc  func(i int) string
+	text func(t *testing.T, data []byte, v model.View) string // joined by "|"
+}
+
+func deleteDoc(t *testing.T) ([]byte, []deleteList) {
+	t.Helper()
+	abcd := xp(xt("A")) + xp(xt("B")) + xp(xt("C")) + xp(xt("D"))
+	src := withParas(t, xp(xtable(abcd), xt("표")), xp(xbox(abcd), xt("닻")), abcd)
+	blocks := func(pick func(b model.Block) bool) func(*testing.T, []byte, model.View) string {
+		return func(t *testing.T, data []byte, v model.View) string {
+			var out []string
+			for _, b := range parse(t, data).InView(v).Blocks {
+				if pick(b) {
+					out = append(out, strings.ReplaceAll(b.Text, "\n", "|"))
+				}
+			}
+			return strings.Join(out, "|")
+		}
+	}
+	at := func(prefix string, from int) func(int) string {
+		return func(i int) string { return prefix + strconv.Itoa(from+i) }
+	}
+	return src, []deleteList{
+		{"cell", at("s0/p10/t0/r0/c0/p", 0), blocks(func(b model.Block) bool { return strings.HasPrefix(b.Loc, "s0/p10/t0/r0/c0") })},
+		{"text box", at("s0/p11#box/p", 0), blocks(func(b model.Block) bool { return b.Loc == "s0/p11#box" })},
+		{"section", at("s0/p", 12), blocks(func(b model.Block) bool {
+			n, err := strconv.Atoi(strings.TrimPrefix(b.Loc, "s0/p"))
+			return err == nil && n >= 12
+		})},
+	}
+}
+
+// checkDeletes applies ops and compares the paragraphs of the list with want,
+// and tracked the original with A|B|C|D, also once 'changes' settled them.
+func checkDeletes(t *testing.T, src []byte, l deleteList, name string, ops []Op, want string) {
+	t.Helper()
+	if got := l.text(t, applyOps(t, src, false, ops...).Data, model.ViewAccepted); got != want {
+		t.Errorf("%s, %s, untracked: %s, want %s", l.name, name, got, want)
+	}
+	res := applyOps(t, src, true, ops...)
+	if got := l.text(t, res.Data, model.ViewAccepted); got != want {
+		t.Errorf("%s, %s, accepted view: %s, want %s", l.name, name, got, want)
+	}
+	if got := l.text(t, res.Data, model.ViewOriginal); got != "A|B|C|D" {
+		t.Errorf("%s, %s, original view: %s", l.name, name, got)
+	}
+	sameTexts(t, l.name+", "+name+", rejected", rejected(t, res.Data), texts(t, src))
+	acc, err := extract.Changes(res.Data, extract.ChangeOptions{Action: extract.AcceptChanges})
+	if err != nil {
+		t.Fatalf("%s, %s: %v", l.name, name, err)
+	}
+	if got := l.text(t, acc.Data, model.ViewAccepted); got != want {
+		t.Errorf("%s, %s, accepted: %s, want %s", l.name, name, got, want)
+	}
+}
+
+// Deleting several paragraphs gives the same result in any order.
+func TestDeleteOrder(t *testing.T) {
+	src, lists := deleteDoc(t)
+	for _, l := range lists {
+		del := func(is ...int) (ops []Op) {
+			for _, i := range is {
+				ops = append(ops, Op{Op: "delete", Loc: l.loc(i)})
+			}
+			return
+		}
+		ins := func(op string, i int, s string) Op {
+			return Op{Op: op, Loc: l.loc(i), Paras: []NewPara{{Text: s}}}
+		}
+		for _, c := range []struct {
+			name string
+			ops  []Op
+			want string
+		}{
+			{"D", del(3), "A|B|C"},
+			{"D C", del(3, 2), "A|B"},
+			{"C D", del(2, 3), "A|B"},
+			{"D C B", del(3, 2, 1), "A"},
+			{"C D B", del(2, 3, 1), "A"},
+			{"D B", del(3, 1), "A|C"},
+			{"B A", del(1, 0), "C|D"},
+			{"C A D", del(2, 0, 3), "B"},
+			{"D, after C, C", []Op{del(3)[0], ins("insert_after", 2, "N"), del(2)[0]}, "A|B|N"},
+			{"D, before D, C, after B", []Op{del(3)[0], ins("insert_before", 3, "2"), del(2)[0], ins("insert_after", 1, "1")}, "A|B|1|2"},
+			{"D, after D, C, before C", []Op{del(3)[0], ins("insert_after", 3, "2"), del(2)[0], ins("insert_before", 2, "1")}, "A|B|1|2"},
+			{"D, new text for C", []Op{del(3)[0], {Op: "set_text", Loc: l.loc(2), Text: str("c")}}, "A|B|c"},
+			{"D, part of C", []Op{del(3)[0], {Op: "replace", Loc: l.loc(2), Find: "C", With: str("cc")}}, "A|B|cc"},
+		} {
+			checkDeletes(t, src, l, c.name, c.ops, c.want)
+		}
+
+		// Two ops on the text of one paragraph still conflict.
+		replace := Op{Op: "replace", Loc: l.loc(3), Find: "D", With: str("x")}
+		for _, track := range []bool{false, true} {
+			if err := runErr(t, src, track, replace, del(3)[0]); !strings.Contains(err.Error(), "already changed by replace") {
+				t.Errorf("%s: replace and delete: %v", l.name, err)
+			}
+			if err := runErr(t, src, track, del(3)[0], replace); !strings.Contains(err.Error(), "already changed by delete") {
+				t.Errorf("%s: delete and replace: %v", l.name, err)
+			}
+		}
+
+		if l.name == "section" {
+			continue
+		}
+		// A list cannot be left without a paragraph: tracked, the last stays
+		// empty; untracked that is refused unless there are new ones.
+		all := del(3, 1, 0, 2)
+		if err := runErr(t, src, false, all...); !strings.Contains(err.Error(), "are all paragraphs of their "+l.name) {
+			t.Errorf("%s: untracked, all: %v", l.name, err)
+		}
+		if got := l.text(t, applyOps(t, src, false, append(all, ins("insert_after", 1, "N"))...).Data, model.ViewAccepted); got != "N" {
+			t.Errorf("%s: untracked, all but a new one: %q", l.name, got)
+		}
+		res := applyOps(t, src, true, all...)
+		if got := l.text(t, res.Data, model.ViewAccepted); got != "" {
+			t.Errorf("%s: tracked, all: %q", l.name, got)
+		}
+		sameTexts(t, l.name+", all, rejected", rejected(t, res.Data), texts(t, src))
+	}
+}
+
+// Random specs of deletions, new paragraphs and new texts, their ops in any
+// order, against a plain list.
+func TestDeleteRandomOrder(t *testing.T) {
+	src, lists := deleteDoc(t)
+	r := rand.New(rand.NewSource(1))
+	for n := range 30 {
+		l := lists[n%len(lists)]
+		var ops []Op
+		keep := r.Intn(4)
+		for i := range 4 {
+			switch {
+			case i != keep && r.Intn(3) > 0:
+				ops = append(ops, Op{Op: "delete", Loc: l.loc(i)})
+			case r.Intn(3) == 0:
+				ops = append(ops, Op{Op: "set_text", Loc: l.loc(i), Text: str(strings.ToLower(string(rune('A' + i))))})
+			}
+		}
+		for k := range r.Intn(4) {
+			ops = append(ops, Op{Op: []string{"insert_before", "insert_after"}[r.Intn(2)], Loc: l.loc(r.Intn(4)), Paras: []NewPara{{Text: strconv.Itoa(k)}}})
+		}
+		if len(ops) == 0 {
+			continue
+		}
+		r.Shuffle(len(ops), func(i, j int) { ops[i], ops[j] = ops[j], ops[i] })
+		var name, want []string
+		for i := range 4 {
+			var before, after []string
+			text := []string{string(rune('A' + i))}
+			for _, o := range ops {
+				if o.Loc != l.loc(i) {
+					continue
+				}
+				switch o.Op {
+				case "delete":
+					text = nil
+				case "set_text":
+					text = []string{*o.Text}
+				case "insert_before":
+					before = append(before, o.Paras[0].Text)
+				case "insert_after":
+					after = append(after, o.Paras[0].Text)
+				}
+			}
+			want = append(append(append(want, before...), text...), after...)
+		}
+		for _, o := range ops {
+			name = append(name, o.Op+" "+o.Loc)
+		}
+		checkDeletes(t, src, l, strings.Join(name, ", "), ops, strings.Join(want, "|"))
 	}
 }
 

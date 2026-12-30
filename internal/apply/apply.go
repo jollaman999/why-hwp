@@ -93,6 +93,9 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 		return nil, err
 	}
 	for _, s := range ed.secs {
+		if err := ed.settleDeletes(s); err != nil {
+			return nil, err
+		}
 		out, err := ed.render(s)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.name, err)
@@ -586,15 +589,6 @@ func isLast(p *para) bool {
 	return p.cont.paras[len(p.cont.paras)-1] == p
 }
 
-func prevSibling(p *para) *para {
-	for i, q := range p.cont.paras {
-		if q == p && i > 0 {
-			return p.cont.paras[i-1]
-		}
-	}
-	return nil
-}
-
 func (ed *editor) run(o *Op) error {
 	switch o.Op {
 	case "set_text":
@@ -738,26 +732,12 @@ func (ed *editor) run(o *Op) error {
 		// One deletion range from the start of the first run to the end of
 		// the last, so pictures and fields in the paragraph go with it.
 		// The paragraph break goes with it, except for the last paragraph of
-		// a list: its break stays and the break before it is deleted instead,
-		// as Hancom Office does.
+		// a list: its break stays and settleDeletes deletes the one before.
 		pfx := p.sec.pfx
 		id := ed.mark()
-		last := isLast(p)
-		if prev := prevSibling(p); last && prev != nil {
-			pe, err := ed.edit(prev)
-			if err != nil {
-				return err
-			}
-			if pe.owner != "delete" {
-				bid := ed.mark()
-				if err := ed.placeEnd(prev, pe, ed.deleteBegin(pfx, bid)+ed.deleteEnd(pfx, bid, true)); err != nil {
-					return err
-				}
-			}
-		}
 		e.runHead[0] = append(e.runHead[0], fmt.Sprintf("<%s:t>%s</%s:t>", pfx, ed.deleteBegin(pfx, id), pfx))
 		r := len(p.runs) - 1
-		e.runTail[r] = append(e.runTail[r], fmt.Sprintf("<%s:t>%s</%s:t>", pfx, ed.deleteEnd(pfx, id, !last), pfx))
+		e.runTail[r] = append(e.runTail[r], fmt.Sprintf("<%s:t>%s</%s:t>", pfx, ed.deleteEnd(pfx, id, !isLast(p)), pfx))
 		e.dirty = true
 		ed.nDel++
 		return nil
@@ -1055,21 +1035,57 @@ const (
 	orderInside = 2
 )
 
-// addAfterDeleted moves the paragraphs added right before p behind it when p
-// is the last of its list and a tracked change deletes it. That deletion takes
-// the break of the paragraph before, which would otherwise join it with the
-// first of the new ones.
-func (p *para) addAfterDeleted() {
-	if p.edit == nil || p.edit.owner != "delete" || !isLast(p) {
-		return
+// settleDeletes finishes the delete ops of a section. What the deletion of
+// the last paragraphs of a list does to the paragraph before them, and where
+// new paragraphs between them go, depends on every op, so it is decided here
+// and not in the order of the ops.
+//
+// Tracked, the last paragraph keeps its break and the break before the first
+// of the deleted ones is deleted instead, as Hancom Office does. That would
+// join paragraphs added there with the one before, so they go after the last.
+// When a list is deleted as a whole its last paragraph stays, empty.
+func (ed *editor) settleDeletes(s *section) error {
+	deleted := func(p *para) bool { return p.edit != nil && p.edit.owner == "delete" }
+	for _, last := range s.paras {
+		if !deleted(last) || !isLast(last) || last.gone() {
+			continue
+		}
+		list := last.cont.paras
+		first := len(list) - 1
+		for first > 0 && deleted(list[first-1]) {
+			first--
+		}
+		if !ed.opt.Track {
+			added := 0
+			for _, p := range list[first:] {
+				added += len(p.edit.before) + len(p.edit.after)
+			}
+			if first == 0 && added == 0 {
+				return fmt.Errorf("%s to %s are all paragraphs of their %s; keep one and use set_text on it", list[0].loc, last.loc, contName(last.cont))
+			}
+			continue
+		}
+		if first == 0 {
+			continue
+		}
+		prev := list[first-1]
+		pe, err := ed.edit(prev)
+		if err != nil {
+			return err
+		}
+		id := ed.mark()
+		if err := ed.placeEnd(prev, pe, ed.deleteBegin(s.pfx, id)+ed.deleteEnd(s.pfx, id, true)); err != nil {
+			return err
+		}
+		added := pe.after
+		pe.after = nil
+		for _, p := range list[first:] {
+			added = append(append(added, p.edit.before...), p.edit.after...)
+			p.edit.before, p.edit.after = nil, nil
+		}
+		last.edit.after = added
 	}
-	prev := prevSibling(p)
-	if prev == nil || prev.edit.owner == "delete" {
-		return
-	}
-	added := append(prev.edit.after, p.edit.before...)
-	p.edit.after = append(added, p.edit.after...)
-	prev.edit.after, p.edit.before = nil, nil
+	return nil
 }
 
 // render applies the section's edits and returns the new bytes, or nil
@@ -1078,11 +1094,6 @@ func (ed *editor) render(s *section) ([]byte, error) {
 	var ps []patch
 	add := func(pos, end, order int, data string) {
 		ps = append(ps, patch{pos: pos, end: end, order: order, seq: len(ps), data: data})
-	}
-	if ed.opt.Track {
-		for _, p := range s.paras {
-			p.addAfterDeleted()
-		}
 	}
 	for _, p := range s.paras {
 		e := p.edit
