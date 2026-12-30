@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 const nsW = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -121,7 +122,7 @@ func readRelsTyped(files map[string]*zip.File, name, typeSuffix string) map[stri
 		return out
 	}
 	defer rc.Close()
-	dec := xml.NewDecoder(rc)
+	dec := xmldepth.NewDecoder(rc)
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -147,7 +148,7 @@ func readStyles(f *zip.File, sum *model.Summary) error {
 		return err
 	}
 	defer rc.Close()
-	dec := xml.NewDecoder(rc)
+	dec := xmldepth.NewDecoder(rc)
 	cur := -1
 	for {
 		tok, err := dec.Token()
@@ -177,7 +178,7 @@ func readStyles(f *zip.File, sum *model.Summary) error {
 }
 
 type walker struct {
-	dec        *xml.Decoder
+	dec        *xmldepth.Decoder
 	doc        *model.Document
 	commentLoc map[string]string // comment id -> loc of its anchor
 	box        *model.Spans      // text-box text of the current body or cell paragraph
@@ -315,7 +316,7 @@ func (w *walker) readBody(f *zip.File) error {
 		return err
 	}
 	defer rc.Close()
-	w.dec = xml.NewDecoder(rc)
+	w.dec = xmldepth.NewDecoder(rc)
 	p := 0
 	for {
 		tok, err := w.next()
@@ -598,7 +599,7 @@ func (w *walker) readComments(f *zip.File) error {
 		return err
 	}
 	defer rc.Close()
-	dec := xml.NewDecoder(rc)
+	dec := xmldepth.NewDecoder(rc)
 	cw := &walker{dec: dec, doc: &model.Document{}, commentLoc: map[string]string{}}
 	for {
 		tok, err := dec.Token()

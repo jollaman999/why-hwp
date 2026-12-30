@@ -3,11 +3,13 @@ package hwpx
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 func TestSampleBlocks(t *testing.T) {
@@ -390,5 +392,32 @@ func TestWholeIgnoresLineSegments(t *testing.T) {
 	}
 	if want := []string{"s0/p1 뒤"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("accepted = %q, want %q", got, want)
+	}
+}
+
+// Tables nested in cells are read to a depth no real document reaches and
+// refused beyond it: the time to read them grew with the cube of the depth.
+func TestNestedTables(t *testing.T) {
+	doc := func(n int) *zip.Reader {
+		body := `<hs:sec ` + ns + `>` +
+			strings.Repeat(`<hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList>`, n) + p(ht("안")) +
+			strings.Repeat(`</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p>`, n) + `</hs:sec>`
+		return buildHWPX(t, map[string]string{
+			"Contents/content.hpf": `<opf:package ` + ns + `><opf:manifest><opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/></opf:manifest>` +
+				`<opf:spine><opf:itemref idref="section0"/></opf:spine></opf:package>`,
+			"Contents/header.xml":   `<hh:head ` + ns + `/>`,
+			"Contents/section0.xml": body,
+		}, []string{"Contents/content.hpf", "Contents/header.xml", "Contents/section0.xml"})
+	}
+	d, err := Parse(doc(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := d.Blocks[len(d.Blocks)-1]
+	if want := "s0/p0" + strings.Repeat("/t0/r0/c0/p0", 99) + "/t0/r0/c0"; last.Text != "안" || last.Loc != want {
+		t.Errorf("innermost block %q at %s", last.Text, last.Loc)
+	}
+	if _, err := Parse(doc(2000)); !errors.Is(err, xmldepth.ErrTooDeep) {
+		t.Errorf("2000 nested tables: %v, want ErrTooDeep", err)
 	}
 }

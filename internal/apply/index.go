@@ -7,6 +7,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 // section is one Contents/sectionN.xml with byte offsets of every
@@ -123,7 +125,7 @@ func indexSection(idx int, name string, raw []byte) (*section, error) {
 	if s.core, err = rootPrefix(raw, nsCore); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	ix := &indexer{dec: xml.NewDecoder(bytes.NewReader(raw)), raw: raw, sec: s}
+	ix := &indexer{dec: xmldepth.NewDecoder(bytes.NewReader(raw)), raw: raw, sec: s}
 	body := &container{}
 	n := 0
 	for {
@@ -156,7 +158,7 @@ func indexSection(idx int, name string, raw []byte) (*section, error) {
 // indexer walks section XML the same way the hwpx reader does, so the
 // locations it assigns are the ones 'why-hwp text' prints.
 type indexer struct {
-	dec   *xml.Decoder
+	dec   *xmldepth.Decoder
 	raw   []byte
 	sec   *section
 	cells int

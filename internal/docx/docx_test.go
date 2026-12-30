@@ -3,11 +3,13 @@ package docx
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 const docNS = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
@@ -245,6 +247,18 @@ func TestTrackedChanges(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %q\nwant %q", tc.view, got, tc.want)
+		}
+	}
+}
+
+// A few kilobytes can hold millions of nested elements, which used to
+// overflow the stack of the recursive reader and kill the program.
+func TestDeepNesting(t *testing.T) {
+	parts := sampleParts()
+	for _, open := range []string{`<w:p>`, `<w:tbl><w:tr><w:tc>`, `<mc:AlternateContent><mc:Choice>`} {
+		parts["word/document.xml"] = `<w:document ` + docNS + `><w:body><w:p>` + strings.Repeat(open, 200000)
+		if _, err := Parse(buildDocx(t, parts)); !errors.Is(err, xmldepth.ErrTooDeep) {
+			t.Errorf("%s: err = %v, want ErrTooDeep", open, err)
 		}
 	}
 }

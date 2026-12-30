@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/jollaman999/why-hwp/internal/model"
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 // Read opens the HWPX file at name and parses it.
@@ -364,7 +365,7 @@ func (w *walker) block(loc string, kind model.Kind) error {
 // paragraph boundaries. An end marker with paraend="1" takes the break of
 // the paragraph it is in into the change.
 type walker struct {
-	dec   *xml.Decoder
+	dec   *xmldepth.Decoder
 	doc   *model.Document
 	cells int            // counter for unique placeholder locations
 	memos map[string]int // index in Summary.Memos by the id of the memo's fieldBegin
@@ -771,12 +772,12 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 	}
 }
 
-func openXML(f *zip.File) (*xml.Decoder, io.Closer, error) {
+func openXML(f *zip.File) (*xmldepth.Decoder, io.Closer, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, nil, err
 	}
-	return xml.NewDecoder(rc), rc, nil
+	return xmldepth.NewDecoder(rc), rc, nil
 }
 
 func attr(se xml.StartElement, local string) string {

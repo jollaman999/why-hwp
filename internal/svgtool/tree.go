@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 // node is one SVG element with the byte ranges needed to edit the source
@@ -37,7 +39,7 @@ type item struct {
 
 // parseTree reads the SVG into a tree. The root is the outermost element.
 func parseTree(data []byte) (*node, error) {
-	d := xml.NewDecoder(bytes.NewReader(data))
+	d := xmldepth.NewDecoder(bytes.NewReader(data))
 	d.Entity = xml.HTMLEntity
 	var root, cur *node
 	counts := map[string]int{}

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+
+	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
 // node is one element of a part with its byte range in the original bytes.
@@ -29,7 +31,7 @@ type node struct {
 }
 
 func parseTree(raw []byte) (*node, error) {
-	dec := xml.NewDecoder(bytes.NewReader(raw))
+	dec := xmldepth.NewDecoder(bytes.NewReader(raw))
 	var root *node
 	var stack []*node
 	for {
