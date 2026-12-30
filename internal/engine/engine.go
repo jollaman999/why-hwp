@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jollaman999/why-hwp/internal/filelock"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -128,7 +129,29 @@ func compileCached(ctx context.Context, wasm []byte, root, key string) (*engine,
 			removeStaleTemp(dir, now)
 		}
 	}
+	if dir != "" && !hasCacheEntry(dir) {
+		// Processes started together on an empty cache would each compile;
+		// the others wait here and then read the entry of the first. A lock
+		// that cannot be had costs only that.
+		lctx, cancel := context.WithTimeout(ctx, compileLockWait)
+		if unlock, err := filelock.Lock(lctx, filepath.Join(dir, "lock")); err == nil {
+			defer unlock()
+		}
+		cancel()
+	}
 	e, err := newEngine(ctx, wasm, dir)
+	if err != nil && dir != "" {
+		// wazero reports a damaged cache entry, and one it cannot write, as
+		// a failed compile, and would do so on every run. The cache only
+		// saves time: drop what it holds and compile without it.
+		cerr := err
+		if e, err = newEngine(ctx, wasm, ""); err != nil {
+			return nil, err
+		}
+		removeEntries(dir)
+		Warn(fmt.Sprintf("the engine's compile cache %s cannot be used, so the engine was compiled without it: %v", dir, cerr))
+		return e, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -224,6 +247,21 @@ func wazeroVersion() string {
 		return dep.Path + "@" + dep.Version + " " + dep.Sum
 	}
 	return ""
+}
+
+// compileLockWait is how long a process waits for another one that compiles
+// the engine before it compiles on its own.
+const compileLockWait = 5 * time.Minute
+
+// removeEntries deletes what wazero wrote to the cache directory dir. Errors
+// are ignored.
+func removeEntries(dir string) {
+	ents, _ := os.ReadDir(dir)
+	for _, ent := range ents {
+		if ent.IsDir() {
+			os.RemoveAll(filepath.Join(dir, ent.Name()))
+		}
+	}
 }
 
 // hasCacheEntry reports whether dir holds a finished cache entry: a regular

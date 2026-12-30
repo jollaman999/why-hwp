@@ -488,3 +488,60 @@ func TestCompileCachedWithoutEntryRemovesNothing(t *testing.T) {
 	}
 	c.check(t, false)
 }
+
+// A damaged or read-only compile cache costs time, not the run.
+func TestCompileCacheUnusable(t *testing.T) {
+	wasm := []byte("\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00\x03\x02\x01\x00\x0a\x04\x01\x02\x00\x0b")
+	old := Warn
+	t.Cleanup(func() { Warn = old })
+	warned := 0
+	Warn = func(string) { warned++ }
+	compile := func(root string) {
+		t.Helper()
+		e, err := compileCached(t.Context(), wasm, root, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.rt.Close(t.Context())
+	}
+	entry := func(root string) string {
+		t.Helper()
+		found, _ := filepath.Glob(filepath.Join(root, "k", "wazero-*", "*"))
+		if len(found) != 1 {
+			t.Fatalf("cache entries: %v", found)
+		}
+		return found[0]
+	}
+	root := t.TempDir()
+	compile(root)
+	good, err := os.ReadFile(entry(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := bytes.Clone(good)
+	changed[len(changed)/2] ^= 0xff
+	for name, bad := range map[string][]byte{"empty": {}, "cut": good[:len(good)/2], "changed": changed} {
+		if err := os.WriteFile(entry(root), bad, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		warned = 0
+		compile(root)
+		if warned != 1 {
+			t.Errorf("%s: %d warnings, want 1", name, warned)
+		}
+		compile(root)
+		if warned != 1 {
+			t.Errorf("%s: the cache did not recover", name)
+		}
+		entry(root)
+	}
+	if os.Getuid() > 0 {
+		root := t.TempDir()
+		dir := filepath.Join(root, "k")
+		if err := os.Mkdir(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dir, 0o755)
+		compile(root)
+	}
+}
