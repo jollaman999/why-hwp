@@ -491,6 +491,40 @@ func TestMergedParagraph(t *testing.T) {
 	}
 }
 
+// An insertion of the break alone, in a paragraph with more ranges, is an
+// empty range at the end. Hancom Office 2024 joins the two paragraphs when it
+// rejects the change in the HWP file of the same document.
+func TestInsertedBreak(t *testing.T) {
+	const brk = `<hp:insertBegin Id="1" TcId="1"/><hp:insertEnd Id="1" TcId="1" paraend="0"/>`
+	del := func(s string) string {
+		return `<hp:deleteBegin Id="2" TcId="2"/>` + s + `<hp:deleteEnd Id="2" TcId="2"/>`
+	}
+	para := func(runs string) string { return `<hp:p merged="0"><hp:run>` + runs + `</hp:run></hp:p>` }
+	for _, c := range []struct {
+		name, first string
+		want        []string
+	}{
+		{"at the end", ht(`A` + brk), []string{"s0/p0 APEC"}},
+		{"in a deletion", ht(del(`A` + brk)), []string{"s0/p0 APEC"}},
+		{"text after it", ht(brk + `A`), []string{"s0/p0 A", "s0/p1 PEC"}},
+		{"not empty", ht(`A<hp:insertBegin Id="1" TcId="1"/>B<hp:insertEnd Id="1" TcId="1" paraend="0"/>`), []string{"s0/p0 A", "s0/p1 PEC"}},
+	} {
+		body := para(c.first) + para(ht("PEC"))
+		zr := buildHWPX(t, map[string]string{"Contents/section0.xml": `<hs:sec ` + ns + `>` + body + `</hs:sec>`}, []string{"Contents/section0.xml"})
+		doc, err := Parse(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, b := range doc.InView(model.ViewOriginal).Blocks {
+			got = append(got, b.Loc+" "+b.Text)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // Tables nested in cells are read to a depth no real document reaches and
 // refused beyond it: the time to read them grew with the cube of the depth.
 func TestNestedTables(t *testing.T) {

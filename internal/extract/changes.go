@@ -319,6 +319,8 @@ type changer struct {
 	all    []*textChange
 	lists  [][]*cpara
 	last   *textChange // the deletion that ended last with nothing after it
+	begun  *textChange // the insertion that the mark before this one opened
+	added  *textChange // the empty insertion that ended last with nothing after it
 	tables []string    // tables taken out
 }
 
@@ -389,7 +391,7 @@ func (c *changer) hidden(t *textChange) bool {
 // thing notes one piece of content at the current position and reports
 // whether it goes.
 func (c *changer) thing() bool {
-	c.last = nil
+	c.last, c.begun, c.added = nil, nil, nil
 	gone := false
 	for _, t := range c.open {
 		gone = gone || c.hidden(t)
@@ -423,10 +425,15 @@ func (c *changer) mark(n *node, p *cpara, taker *[]*textChange) error {
 		loc = p.loc
 	}
 	del := strings.HasPrefix(n.name, "delete")
+	begun := c.begun
+	c.begun = nil
 	if strings.HasSuffix(n.name, "Begin") {
 		t := &textChange{del: del, begin: n, loc: loc, take: c.takes(n.get("TcId"), loc)}
 		c.open = append(c.open, t)
 		c.all = append(c.all, t)
+		if !del {
+			c.begun = t
+		}
 		return nil
 	}
 	if p != nil {
@@ -447,6 +454,8 @@ func (c *changer) mark(n *node, p *cpara, taker *[]*textChange) error {
 		}
 		if del {
 			c.last = t
+		} else if t == begun {
+			c.added = t
 		}
 		return nil
 	}
@@ -508,16 +517,21 @@ func (c *changer) para(p *cpara, next *node) error {
 		}
 		p.n.dropAttr("paraTcId")
 	}
-	c.last = nil
+	c.last, c.begun, c.added = nil, nil, nil
 	tables := 0
 	var takers []*textChange
 	if err := c.runs(p.n, p, &takers, &tables); err != nil {
 		return err
 	}
 	takers = append(takers, c.open...)
-	takesDel := false
+	takesDel, takesIns := false, false
 	for _, t := range takers {
 		takesDel = takesDel || t.del
+		takesIns = takesIns || !t.del
+	}
+	if c.added != nil && !takesIns {
+		// An insertion of the break alone, in a paragraph with more ranges.
+		takers = append(takers, c.added)
 	}
 	if isMerged(next) && !takesDel && c.last != nil {
 		// Hancom Office writes paraend="1" only for the one range of a
@@ -534,7 +548,7 @@ func (c *changer) para(p *cpara, next *node) error {
 		p.delEnd = p.delEnd || t.del && !t.take
 		p.settled = p.settled || t.del && t.take
 	}
-	c.last = nil
+	c.last, c.begun, c.added = nil, nil, nil
 	return nil
 }
 

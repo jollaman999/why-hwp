@@ -479,6 +479,8 @@ type walker struct {
 	ins, del int          // open insertion and deletion ranges
 	brk      model.Change // changes that took the current paragraph's break
 	delEnd   bool         // a deletion ended in the current paragraph with no content after it
+	insOpen  bool         // the last token that counts was an hp:insertBegin
+	insEnd   bool         // an empty insertion ended in it with no content after it
 	cover    model.Change // changes that cover all content seen in the current paragraph
 
 	params map[string]string // where flatten puts the field's hp:stringParam values; nil when not wanted
@@ -514,12 +516,15 @@ func (w *walker) change() model.Change {
 func (w *walker) marker(se xml.StartElement) bool {
 	var open *int
 	var c model.Change
+	empty := w.insOpen
 	switch se.Name.Local {
 	case "insertBegin":
 		w.ins++
+		w.insOpen = true
 		return true
 	case "deleteBegin":
 		w.del++
+		w.insOpen = false
 		return true
 	case "insertEnd":
 		open, c = &w.ins, model.Inserted
@@ -528,9 +533,11 @@ func (w *walker) marker(se xml.StartElement) bool {
 	default:
 		return false
 	}
+	w.insOpen = false
 	if *open > 0 {
 		*open--
 		w.delEnd = w.delEnd || c == model.Deleted
+		w.insEnd = w.insEnd || c == model.Inserted && empty
 	}
 	if attr(se, "paraend") == "1" {
 		w.brk |= c
@@ -543,7 +550,19 @@ func (w *walker) marker(se xml.StartElement) bool {
 func (w *walker) content() model.Change {
 	c := w.change()
 	w.cover &= c
-	w.delEnd = false
+	w.delEnd, w.insOpen, w.insEnd = false, false, false
+	return c
+}
+
+// endBreak returns the changes that take the break of the paragraph that
+// ends here. In a paragraph with more than one range Hancom Office writes
+// paraend="0" on all of them, and an insertion of the break alone is an empty
+// range at the end.
+func (w *walker) endBreak() model.Change {
+	c := w.brk | w.change()
+	if w.insEnd {
+		c |= model.Inserted
+	}
 	return c
 }
 
@@ -552,8 +571,8 @@ func (w *walker) content() model.Change {
 // cell blocks under loc/tN.
 func (w *walker) para(loc string) (paraText, error) {
 	saveBrk, saveCover := w.brk, w.cover
-	w.brk, w.cover, w.delEnd = 0, model.Inserted|model.Deleted, false
-	defer func() { w.brk, w.cover, w.delEnd = saveBrk, saveCover, false }()
+	w.brk, w.cover, w.delEnd, w.insEnd = 0, model.Inserted|model.Deleted, false, false
+	defer func() { w.brk, w.cover, w.delEnd, w.insEnd = saveBrk, saveCover, false, false }()
 
 	var sp, box model.Spans
 	tables := 0
@@ -655,7 +674,7 @@ func (w *walker) para(loc string) (paraText, error) {
 		case xml.EndElement:
 			if depth == 0 {
 				w.proofEnd(proofs, "", sp)
-				brk := w.brk | w.change()
+				brk := w.endBreak()
 				return paraText{
 					spans: sp, box: box, brk: brk, whole: w.cover & brk, cover: w.cover,
 					delEnd: w.delEnd && brk&model.Deleted == 0,
@@ -752,7 +771,7 @@ func memoOrigin(params map[string]string) (author, date string) {
 // line per paragraph, ignoring tables and nested lists.
 func (w *walker) flatten() (model.Spans, error) {
 	saveBrk := w.brk
-	defer func() { w.brk, w.delEnd = saveBrk, false }()
+	defer func() { w.brk, w.delEnd, w.insEnd = saveBrk, false, false }()
 	delEnd := false // see paraText, of the last paragraph
 	var out, line model.Spans
 	lines := 0
@@ -804,7 +823,7 @@ func (w *walker) flatten() (model.Spans, error) {
 				if inPara == 0 && delEnd && isMerged(t) {
 					brk |= model.Deleted
 				}
-				w.delEnd = false
+				w.delEnd, w.insEnd = false, false
 				inPara++
 			}
 			depth++
@@ -819,7 +838,7 @@ func (w *walker) flatten() (model.Spans, error) {
 			if t.Name.Local == "p" && inPara > 0 {
 				inPara--
 				addLine(brk)
-				brk = w.brk | w.change()
+				brk = w.endBreak()
 				delEnd = w.delEnd && brk&model.Deleted == 0
 				w.brk = 0
 			}

@@ -636,3 +636,27 @@ func TestMergedParagraph(t *testing.T) {
 		t.Errorf("text box: %q", got)
 	}
 }
+
+// Every insertion that ends at the character count takes the break, however
+// many ranges the paragraph has.
+func TestInsertedBreak(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		ranges [][3]uint32
+		want   []string
+	}{
+		{"break alone", [][3]uint32{{rangeDelete, 0, 1}, {rangeInsert, 2, 3}}, []string{"s0/p0 ABC"}},
+		{"text and break", [][3]uint32{{rangeDelete, 0, 1}, {rangeInsert, 1, 3}}, []string{"s0/p0 AC"}},
+		{"text only", [][3]uint32{{rangeDelete, 0, 1}, {rangeInsert, 1, 2}}, []string{"s0/p0 A", "s0/p1 C"}},
+	} {
+		w := &walker{doc: &model.Document{}}
+		w.section(0, []*node{trackedPara(units("AB"), c.ranges), trackedPara(units("C"), nil)})
+		var got []string
+		for _, b := range w.doc.InView(model.ViewOriginal).Blocks {
+			got = append(got, b.Loc+" "+b.Text)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

@@ -437,16 +437,16 @@ func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum 
 // paraChanges reads them, of every paragraph under nodes, those of cells,
 // headers and other objects included. A range that covers nothing is not
 // counted, and neither are the DocInfo TRACK_CHANGE records the tags point
-// to. The paragraph end character counts only for a range that takes the
-// break: the HWPX export writes any other range over it as an empty range
-// that does not take the break, which Hwp drops when it saves.
+// to. The paragraph end character counts only for the one range of a
+// paragraph: the HWPX export writes any other range over it alone as an empty
+// range, which Hwp drops when it saves.
 func changeMarks(nodes []*node, each func(trackRange)) {
 	for _, nd := range nodes {
 		if nd.tag == tagParaHeader {
 			cs := paraChanges(nd)
 			for _, r := range cs.ranges {
 				end := r.end
-				if cs.brk == 0 && len(nd.data) >= 4 && end == binary.LittleEndian.Uint32(nd.data)&0x7fffffff {
+				if len(cs.ranges) > 1 && len(nd.data) >= 4 && end == binary.LittleEndian.Uint32(nd.data)&0x7fffffff {
 					end--
 				}
 				if r.start < end {
@@ -865,11 +865,13 @@ func changeSteps(ranges []trackRange) []changeStep {
 
 // paraChanges reads the insertion (kind 0x10) and deletion (kind 0x11)
 // range tags of a PARA_HEADER node. A range tag (4.3.5) is start, end and
-// a tag whose top byte is the kind. The break is taken the way the HWPX
-// export of the same document marks it, so that a paragraph has the same
-// changes read from either file: only when the range is the paragraph's
-// one change range and ends at its character count, which counts the
-// paragraph end character.
+// a tag whose top byte is the kind. A range takes the break when it ends at
+// the character count of the paragraph, which counts the paragraph end
+// character. Where there are more ranges, a deletion does only when the next
+// paragraph is merged too (delEnd). The HWPX export of Hancom Office marks an
+// inserted break only for the one range of a paragraph and for an insertion
+// of the break alone, so read from HWPX a paragraph can keep a break that is
+// an insertion here.
 func paraChanges(n *node) changes {
 	var cs changes
 	for _, k := range n.kids {
@@ -894,8 +896,12 @@ func paraChanges(n *node) changes {
 			}
 		}
 	}
-	if len(cs.ranges) == 1 && len(n.data) >= 4 && cs.ranges[0].end == binary.LittleEndian.Uint32(n.data)&0x7fffffff {
-		cs.brk = cs.ranges[0].change
+	if len(n.data) >= 4 {
+		for _, r := range cs.ranges {
+			if (r.change == model.Inserted && r.start < r.end || len(cs.ranges) == 1) && r.end == binary.LittleEndian.Uint32(n.data)&0x7fffffff {
+				cs.brk |= r.change
+			}
+		}
 	}
 	if len(n.data) >= 4 && cs.brk&model.Deleted == 0 {
 		for _, r := range cs.ranges {

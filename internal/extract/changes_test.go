@@ -91,6 +91,7 @@ func TestChanges(t *testing.T) {
 		{"last paragraph", []string{tp(keep), tp("가"), tp("{2-나-¶}")}, "p0=샘플 사업 계획서|p1=가|p2=", "p0=샘플 사업 계획서|p1=가|p2=나"},
 		{"table deleted", []string{tp(keep), para(`<hp:t>{2-</hp:t>` + table("9", 1, 1, cell(0, 0, 1, "칸")) + `<hp:t>-¶}</hp:t>`), tp("나")}, "p0=샘플 사업 계획서|p1=나", "p0=샘플 사업 계획서|p1=|p1/t0/r0/c0=칸|p2=나"},
 		{"in a cell", []string{tp(keep), para(table("9", 1, 1, cell(0, 0, 1, "{2-가-¶}", "나{1+다+}", "{2-라-¶}")))}, "p0=샘플 사업 계획서|p1=|p1/t0/r0/c0/p0=나다|p1/t0/r0/c0/p1=", "p0=샘플 사업 계획서|p1=|p1/t0/r0/c0/p0=가|p1/t0/r0/c0/p1=나|p1/t0/r0/c0/p2=라"},
+		{"break alone", []string{tp(keep), tp("{2-가{1++}-}"), tp("나")}, "p0=샘플 사업 계획서|p1=|p2=나", "p0=샘플 사업 계획서|p1=가나"},
 		{"number text", []string{tp(keep), numbered("{2-1. -}", "{2-가-¶}"), numbered("1. ", "{1+나+}다"), tp("{1+라+¶}")}, "p0=샘플 사업 계획서|p1=1. 나다|p2=라", "p0=샘플 사업 계획서|p1=1. 가|p2=1. 다|p3="},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
