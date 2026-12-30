@@ -4,18 +4,19 @@
 package outfile
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
+	"github.com/jollaman999/why-hwp/internal/filelock"
 	"github.com/jollaman999/why-hwp/internal/tempdir"
 )
 
@@ -119,16 +120,23 @@ func write(name string, force bool, fill func(io.Writer) error) error {
 }
 
 // rename is os.Rename. Windows refuses it while another program has the new
-// name open or is replacing it as well, so there it is tried again for about
-// two seconds.
+// name open or is replacing it as well. So there the runs of why-hwp take turns,
+// and a rename that is refused is tried again for about two seconds.
 func rename(from, to string) error {
-	end := time.Now().Add(2 * time.Second)
-	for {
+	if runtime.GOOS != "windows" {
+		return os.Rename(from, to)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// Without the lock the rename still works, only not beside many others.
+	if unlock, err := filelock.Lock(ctx, filepath.Join(os.TempDir(), "why-hwp-output.lock")); err == nil {
+		defer unlock()
+	}
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		err := os.Rename(from, to)
-		if err == nil || runtime.GOOS != "windows" || time.Now().After(end) {
+		if err == nil || time.Now().After(end) {
 			return err
 		}
-		time.Sleep(time.Millisecond + mrand.N(20*time.Millisecond))
 	}
 }
 
