@@ -783,9 +783,11 @@ func (c *changer) deleteMemos(root *node) {
 //
 // A paragraph that went as a whole leaves nothing behind: the next one
 // keeps its own paragraph shape. Otherwise the joined paragraph has the
-// shape of its first part. Hancom Office stores the lines of merged="1"
-// paragraphs in the first of them, but no document at hand shows which
-// shape it gives them.
+// shape of its first part. Hancom Office gave the same shapes when it
+// accepted the 500 changes of a document. When it rejected them it gave many
+// paragraphs, joined or not, the shape recorded for the paragraph before,
+// which is not followed: a heading got the shape of the empty line above it.
+// It stores the lines of merged="1" paragraphs in the first of them.
 func (c *changer) join(ps []*cpara) error {
 	stays := true // ps[i] can still be merged to the paragraph before it
 	head := ps[0] // the paragraph that holds the lines of the merged ones

@@ -340,7 +340,7 @@ index 5de6c02..0a9c944 100644
 @@ -382,0 +387,83 @@ fn parse_track_change_config(e: &quick_xml::events::BytesStart, doc_info: &mut D
 +/// why-hwp: `<hh:trackChange>` into `DocInfo::track_changes` at its one-based `id`,
 +/// the index that `TcId` names. The reverse of the HWPX writer in
-+/// `serializer/hwpx/header.rs`: `parashapeID` is one lower than the HWP shape ID, and
++/// `serializer/hwpx/header.rs`: a shape ID is the index of the shape in the header, and
 +/// `properties` is 4 for shape changes and 0 for text changes, as in every record of
 +/// the HWP files Hancom Office wrote for rhwp sample issue5169 and the t2 sample.
 +fn parse_track_change(e: &quick_xml::events::BytesStart, doc_info: &mut DocInfo) {
@@ -380,7 +380,7 @@ index 5de6c02..0a9c944 100644
 +        let shape_id = match kind {
 +            TrackChangeKind::Insert | TrackChangeKind::Delete => None,
 +            TrackChangeKind::CharShape => Some(char_shape.unwrap_or(0)),
-+            TrackChangeKind::ParaShape => Some(para_shape.map_or(0, |id| id.saturating_add(1))),
++            TrackChangeKind::ParaShape => Some(para_shape.unwrap_or(0)),
 +        };
 +        TrackChange {
 +            kind,
@@ -431,7 +431,7 @@ index 5de6c02..0a9c944 100644
 +        let xml = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList>
 +<hh:trackChanges itemCnt="3">
 +<hh:trackChange type="Delete" date="2026-01-02T00:00:00Z" authorID="2" hide="1" id="1"/>
-+<hh:trackChange type="ParaShape" date="2026-01-02T00:00:00Z" authorID="1" hide="0" id="3" parashapeID="48"/>
++<hh:trackChange type="ParaShape" date="2026-01-02T00:00:00Z" authorID="1" hide="0" id="3" parashapeID="49"/>
 +<hh:trackChange type="CharShape" authorID="1" hide="0" id="4" charshapeID="70"/>
 +</hh:trackChanges>
 +<hh:trackChangeAuthors itemCnt="2">

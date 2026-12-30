@@ -264,7 +264,9 @@ raw records stay, so an HWP save is unchanged). Insertion (0x10) and deletion
 (0x11) range tags become `hp:insertBegin`/`End` and `hp:deleteBegin`/`End`,
 character (0x12) and paragraph (0x13) shape change tags become
 `hp:run/@charTcId` and `hp:p/@paraTcId`, the header gets `hh:trackChanges` and
-`hh:trackChangeAuthors`, and a paragraph joined by a tracked deletion of the
+`hh:trackChangeAuthors` (a shape number is copied as it is: Hancom Office writes
+paragraph shape numbers one lower, but only because it leaves the first
+paragraph shape of an HWP out of the HWPX, which this export does not), and a paragraph joined by a tracked deletion of the
 break before it is written `merged="1"`. rhwp leaves hidden tracked changes out
 of the document it lays out, so an export of a document that is still as
 loaded reads the file again with them kept. The 229 and 30 change records, which

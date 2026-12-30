@@ -150,8 +150,8 @@ index f2f8972..98a42dd 100644
 +    /// One-based index into `DocInfo::track_change_authors`.
 +    pub author_id: u16,
 +    pub properties: u32,
-+    /// Shape changes: the changed shape. HWPX writes a character shape ID as is and
-+    /// a paragraph shape ID one lower (Hancom Office, measured on 62 entries).
++    /// Shape changes: the shape before the change, an index into the shapes of the
++    /// document. Hancom Office drops the first paragraph shape when it saves HWPX.
 +    pub shape_id: Option<u32>,
 +    /// Hidden in the current view (`hide="1"`), as a deletion usually is.
 +    pub hide: bool,
@@ -251,7 +251,7 @@ index f2f8972..98a42dd 100644
 +            delete,
 +            Some((TrackChangeKind::Delete, [2017, 3, 22, 15, 11], 1, None, true))
 +        );
-+        // type="ParaShape" authorID="3" hide="0" parashapeID="48"
++        // In HWPX by Hancom Office, which has one paragraph shape less: parashapeID="48"
 +        let para = TrackChange::from_record(&hex(
 +            "13000000e20704000f000f002a0003000000040000003100000000000000",
 +        ))
@@ -717,7 +717,7 @@ index 89d3efe..da70169 100644
 +                    Some(("charshapeID", xml_value(storage, shape)?))
 +                }
 +                (TrackChangeKind::ParaShape, Some(shape)) => {
-+                    Some(("parashapeID", xml_value(storage, shape.saturating_sub(1))?))
++                    Some(("parashapeID", xml_value(storage, shape)?))
 +                }
 +                _ => None,
 +            };
@@ -800,7 +800,7 @@ index 89d3efe..da70169 100644
 +                    r#"<hh:trackChanges itemCnt="3">"#,
 +                    r#"<hh:trackChange type="Delete" date="{d}" authorID="1" hide="1" id="1"/>"#,
 +                    r#"<hh:trackChange type="CharShape" date="{d}" authorID="1" hide="0" id="3" charshapeID="70"/>"#,
-+                    r#"<hh:trackChange type="ParaShape" date="{d}" authorID="1" hide="0" id="4" parashapeID="48"/>"#,
++                    r#"<hh:trackChange type="ParaShape" date="{d}" authorID="1" hide="0" id="4" parashapeID="49"/>"#,
 +                    r#"</hh:trackChanges>"#,
 +                    r#"<hh:trackChangeAuthors itemCnt="1">"#,
 +                    r#"<hh:trackChangeAuthor name="A&amp;B" mark="1" id="1"/>"#,
