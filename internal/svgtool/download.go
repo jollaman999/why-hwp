@@ -128,8 +128,10 @@ func (d *Downloader) fetch(cache string, w Weight) (*LoadedFont, error) {
 }
 
 // writeReplace writes data to a temporary file next to path and renames it
-// over path. When the rename fails but path already holds a file with the
-// SHA-256 want, written by another process, that file is kept.
+// over path. Windows refuses the rename while another process has path open or
+// is replacing it, and may refuse to read path then too, so both are tried
+// again for a while. When path holds a file with the SHA-256 want by then,
+// written by another process, that file is kept.
 func writeReplace(path string, data []byte, want string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
@@ -144,17 +146,24 @@ func writeReplace(path string, data []byte, want string) error {
 		os.Remove(tmp.Name())
 		return werr
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		os.Remove(tmp.Name())
+	for wait := 5 * time.Millisecond; ; wait *= 2 {
+		err := os.Rename(tmp.Name(), path)
+		if err == nil {
+			return nil
+		}
 		if b, rerr := os.ReadFile(path); rerr == nil {
 			sum := sha256.Sum256(b)
 			if hex.EncodeToString(sum[:]) == want {
+				os.Remove(tmp.Name())
 				return nil
 			}
 		}
-		return err
+		if wait > time.Second {
+			os.Remove(tmp.Name())
+			return err
+		}
+		time.Sleep(wait)
 	}
-	return nil
 }
 
 // download fetches rawURL with c, refusing redirects, statuses other than
