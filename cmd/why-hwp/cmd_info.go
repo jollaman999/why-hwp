@@ -22,9 +22,11 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: why-hwp info [-format plain|json] [-view accepted|original|markup] <file.hwpx|file.hwp|file.docx>")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "Shows sections, paragraphs, tables, owner marks such as (A) or (A/B),")
-		fmt.Fprintln(stderr, "memos with their author and date, tracked changes by author, styles and")
-		fmt.Fprintln(stderr, "pictures. Owner marks are counted in the text of -view (see why-hwp text")
-		fmt.Fprintln(stderr, "-h); .hwp files have views too.")
+		fmt.Fprintln(stderr, "memos with their author and date, proofreading marks, tracked changes by")
+		fmt.Fprintln(stderr, "author, styles and pictures. A mark is shown with its kind (space, insert,")
+		fmt.Fprintln(stderr, "punct, join, delete, replace, ...), the text it covers and, after ->, the")
+		fmt.Fprintln(stderr, "text it carries. Owner marks are counted in the text of -view (see why-hwp")
+		fmt.Fprintln(stderr, "text -h); .hwp files have views too.")
 		fmt.Fprintln(stderr)
 		fs.PrintDefaults()
 	}
@@ -56,6 +58,9 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "memos          %d\n", len(s.Memos))
 	for _, m := range s.Memos {
 		fmt.Fprintf(stdout, "  %s\t%s%s\n", m.Loc, oneLine(m.Text), origin(m.Author, m.Date))
+	}
+	if s.Format == "hwpx" || s.Format == "hwp" {
+		printProofMarks(stdout, s.ProofMarks)
 	}
 	fmt.Fprintf(stdout, "track changes  %d\n", s.TrackChanges)
 	if s.TrackChanges > 0 {
@@ -119,6 +124,9 @@ func nonNil(s model.Summary) model.Summary {
 	}
 	if s.Memos == nil {
 		s.Memos = []model.Memo{}
+	}
+	if s.ProofMarks == nil {
+		s.ProofMarks = []model.ProofMark{}
 	}
 	if s.Styles == nil {
 		s.Styles = []model.Style{}

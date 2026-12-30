@@ -42,7 +42,8 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Converts with the built-in engine (rhwp), which reads .hwp and .hwpx on every OS.")
 		fmt.Fprintln(stderr, "-engine hancom uses the installed Hancom Office instead (Windows only; also reads .docx).")
 		fmt.Fprintln(stderr, "Text output is UTF-8. An HWP or HWPX output with fewer tracked changes")
-		fmt.Fprintln(stderr, "than the input is not written, and convert exits with status 1.")
+		fmt.Fprintln(stderr, "than the input is not written, and convert exits with status 1. One with")
+		fmt.Fprintln(stderr, "fewer proofreading marks is written with a warning.")
 		fmt.Fprintln(stderr)
 		fs.PrintDefaults()
 	}
@@ -127,6 +128,9 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "why-hwp convert: %s: %v\n", in, timeoutError(ctx, err, *timeout))
 		return 1
+	}
+	if check != nil {
+		checkProofMarks(ctx, stderr, in, src, res.Out)
 	}
 	fmt.Fprintf(stdout, "%s: %s, %d bytes, md5 %s\n", res.Out, res.Format, res.Size, res.MD5)
 	return 0

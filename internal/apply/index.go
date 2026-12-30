@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/limits"
+	"github.com/jollaman999/why-hwp/internal/model"
 	"github.com/jollaman999/why-hwp/internal/xmldepth"
 )
 
@@ -28,6 +30,8 @@ type section struct {
 	ends   map[string]fieldEnd // field ends by the id of their fieldBegin
 	memos  map[string]*memo    // memos by the id of their fieldBegin
 	fields []field             // the other fields, in document order
+
+	proofs map[string]*proof // proofreading marks by the id of their fieldBegin
 
 	tables map[string]*table // tables by loc, nested ones included
 	tblSeq []*table          // the same tables in document order
@@ -98,8 +102,9 @@ type para struct {
 	runs   []run
 	ts     []tslot
 
-	memos []*memo
-	ends  []string // ids of the fieldBegins whose fieldEnd is in it
+	memos  []*memo
+	proofs []*proof
+	ends   []string // ids of the fieldBegins whose fieldEnd is in it
 
 	hasSecPr, hasTable, hasPic bool
 
@@ -119,7 +124,7 @@ type tslot struct {
 }
 
 func indexSection(idx int, name string, raw []byte) (*section, error) {
-	s := &section{idx: idx, name: name, raw: raw, byLoc: map[string]*para{}, cells: map[string]*container{}, ends: map[string]fieldEnd{}, memos: map[string]*memo{}, tables: map[string]*table{}}
+	s := &section{idx: idx, name: name, raw: raw, byLoc: map[string]*para{}, cells: map[string]*container{}, ends: map[string]fieldEnd{}, memos: map[string]*memo{}, proofs: map[string]*proof{}, tables: map[string]*table{}}
 	var err error
 	if s.pfx, err = rootPrefix(raw, nsParagraph); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -335,6 +340,19 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 					f.start = ctrlStart
 				}
 				ix.sec.fields = append(ix.sec.fields, f)
+				if typ := hwpx.ProofType(t); typ != "" {
+					command, err := hwpx.FieldCommand(ix.dec)
+					if err != nil {
+						return unexpected(err)
+					}
+					m := &proof{
+						p: p, id: attr(t, "id"), span: span(),
+						mark: model.NewProofMark(loc, typ, command),
+					}
+					p.proofs = append(p.proofs, m)
+					ix.sec.proofs[m.id] = m
+					continue
+				}
 			case "pic":
 				p.hasPic = true
 				skip = true

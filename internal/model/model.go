@@ -87,6 +87,11 @@ type Document struct {
 	Blocks  []Block // reading order
 	Summary Summary
 	Tracked bool // the reader tells tracked insertions and deletions apart
+
+	// ProofCounts is the number of proofreading marks by type (SIGN, ATTACH,
+	// ...) in the whole body, those in text boxes, notes, headers and memos
+	// included, which Summary.ProofMarks leaves out.
+	ProofCounts map[string]int
 }
 
 // Summary describes document structure for the info command. Fields that
@@ -98,6 +103,7 @@ type Summary struct {
 	Paragraphs   int         `json:"paragraphs"` // top-level paragraphs only
 	Tables       []Table     `json:"tables"`
 	Memos        []Memo      `json:"memos"`
+	ProofMarks   []ProofMark `json:"proofMarks"`   // hwpx, hwp: proofreading marks of paragraphs and cells
 	TrackChanges int         `json:"trackChanges"` // changes marked in the text: hwpx: hp:insertBegin + hp:deleteBegin, hwp: insertion and deletion range tags, both without empty ranges; docx: w:ins + w:del
 	ParaShapes   int         `json:"paraShapes"`   // hwpx: hh:paraPr entries, hwp: PARA_SHAPE records
 	CharShapes   int         `json:"charShapes"`   // hwpx: hh:charPr entries, hwp: CHAR_SHAPE records

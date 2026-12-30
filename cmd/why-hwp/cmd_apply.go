@@ -51,6 +51,12 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "added, without a tracked change. add_memo needs")
 		fmt.Fprintln(stderr, "-author, with -no-track too. insert_row fills the new cells from its rows,")
 		fmt.Fprintln(stderr, "since later ops cannot address rows the input lacks.")
+		fmt.Fprintln(stderr, "proof_mark {loc, mark, find, text, all} puts a proofreading mark on the")
+		fmt.Fprintln(stderr, "text and leaves the text as it is: mark is space, insert or punct (right")
+		fmt.Fprintln(stderr, "after find), or join, delete or replace (over find); insert, punct and")
+		fmt.Fprintln(stderr, "replace take text. delete_proof_mark {loc, mark, find, all} deletes")
+		fmt.Fprintln(stderr, "marks, those of the whole document with all and no loc. Neither is a")
+		fmt.Fprintln(stderr, "tracked change.")
 		fmt.Fprintln(stderr, "Image paths in the spec are relative to the spec file.")
 		fmt.Fprintln(stderr, "An .hwp input is converted to HWPX with the built-in engine first; the")
 		fmt.Fprintln(stderr, "conversion can lose parts of the document, so check the output with")
@@ -166,6 +172,7 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		orig = pre
 	} else {
 		converted = pre.Summary.TrackChanges
+		warnProofLoss(stderr, "apply", in, orig.ProofCounts, pre.ProofCounts)
 	}
 	edited, err := parseHWPX(res.Data)
 	if err != nil {
@@ -212,6 +219,7 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	case res.Rows > 1:
 		untracked += fmt.Sprintf(", %d table rows added without tracking", res.Rows)
 	}
+	untracked += proofSummary(res.ProofAdded, res.ProofDeleted)
 	fmt.Fprintf(stdout, "%s: %d ops, %d insertions, %d deletions, %d images%s, %s\n",
 		*out, res.Ops, res.Inserted, res.Deleted, res.Images, untracked, mode)
 	return 0

@@ -52,8 +52,11 @@ type Result struct {
 	MemosAdded int
 	// Rows is the number of table rows added. Adding a row is never
 	// tracked either: Hancom Office records no change for it.
-	Rows     int
-	AuthorID string // tracked-change author id used, "" when not tracking
+	Rows int
+	// ProofAdded and ProofDeleted count proofreading marks. They are fields
+	// on top of the text, so they are not tracked either.
+	ProofAdded, ProofDeleted int
+	AuthorID                 string // tracked-change author id used, "" when not tracking
 }
 
 // Apply runs spec against the HWPX package src and returns the new package.
@@ -123,7 +126,8 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 	if _, err := hwpx.Parse(zr2); err != nil {
 		return nil, fmt.Errorf("output check: %w", err)
 	}
-	res := &Result{Data: data, Ops: len(spec.Ops), Inserted: ed.nIns, Deleted: ed.nDel, Images: len(ed.images), Memos: ed.nMemo, MemosAdded: ed.nMemoAdd, Rows: ed.nRows}
+	res := &Result{Data: data, Ops: len(spec.Ops), Inserted: ed.nIns, Deleted: ed.nDel, Images: len(ed.images), Memos: ed.nMemo, MemosAdded: ed.nMemoAdd, Rows: ed.nRows,
+		ProofAdded: ed.nProofAdd, ProofDeleted: ed.nProofDel}
 	if opt.Track {
 		res.AuthorID = ed.authorID
 	}
@@ -164,6 +168,8 @@ type editor struct {
 	linkOrder []string          // replies in the order of the part
 
 	nIns, nDel, nMemo, nMemoAdd, nRows int
+	nProofAdd, nProofDel               int
+	nextProof                          int // next zorder of a proofreading mark that covers text, 0 until used
 }
 
 func (ed *editor) read(name string) ([]byte, error) {
@@ -342,10 +348,11 @@ type paraEdit struct {
 	dirty   bool        // content changed: drop the line layout cache
 	runHead map[int][]string
 	runTail map[int][]string
-	before  []string // new paragraphs before this one
-	after   []string // new paragraphs after this one
-	at      []insert // XML put at a byte offset of the paragraph
-	cut     [][2]int // byte ranges removed (deleted memos)
+	before  []string   // new paragraphs before this one
+	after   []string   // new paragraphs after this one
+	at      []insert   // XML put at a byte offset of the paragraph
+	cut     [][2]int   // byte ranges removed (deleted memos and proofreading marks)
+	proofs  []newProof // text covered by the proofreading marks added
 }
 
 type insert struct {
@@ -711,6 +718,9 @@ func (ed *editor) run(o *Op) error {
 					return fmt.Errorf("%s holds the end of memo %q of %s; untracked delete would break it (delete_memo it first)", p.loc, m.text, m.p.loc)
 				}
 			}
+			if err := p.splitsProof(); err != nil {
+				return err
+			}
 			if len(p.cont.paras) == 1 {
 				return fmt.Errorf("%s is the only paragraph of its %s; use set_text", p.loc, contName(p.cont))
 			}
@@ -823,6 +833,12 @@ func (ed *editor) run(o *Op) error {
 
 	case "insert_row":
 		return ed.insertRow(o)
+
+	case "proof_mark":
+		return ed.addProof(o)
+
+	case "delete_proof_mark":
+		return ed.deleteProof(o)
 	}
 	return fmt.Errorf("unknown op")
 }
@@ -887,7 +903,7 @@ func (ed *editor) claim(p *para, op string) (*paraEdit, error) {
 	}
 	for _, tc := range e.ts {
 		if tc.changed {
-			return nil, fmt.Errorf("%s: already changed by replace", p.loc)
+			return nil, fmt.Errorf("%s: already changed by replace or proof_mark", p.loc)
 		}
 	}
 	e.owner = op

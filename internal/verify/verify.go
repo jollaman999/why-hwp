@@ -30,14 +30,18 @@ const (
 // other pattern matches one location exactly, and a pattern that names a
 // table cell also matches the paragraphs of that cell (cell/pN). Memo
 // patterns, written "memo:" and a pattern, name the locations of original
-// memos that may be gone.
+// memos that may be gone, and "proof:" patterns those of proofreading marks.
 type AllowList struct {
 	patterns []string
 	memos    []string
+	proofs   []string
 }
 
 // memoPrefix starts an allow-list line that allows memos to be gone.
 const memoPrefix = "memo:"
+
+// proofPrefix starts one that allows proofreading marks to be gone.
+const proofPrefix = "proof:"
 
 // ParseAllow reads one pattern per line. Blank lines and lines starting
 // with "#" are skipped.
@@ -56,6 +60,13 @@ func ParseAllow(r io.Reader) (*AllowList, error) {
 			a.memos = append(a.memos, rest)
 			continue
 		}
+		if rest, ok := strings.CutPrefix(line, proofPrefix); ok {
+			if rest = strings.TrimSpace(rest); rest == "" {
+				return nil, fmt.Errorf("line %d: %q names no location of a proofreading mark", n, line)
+			}
+			a.proofs = append(a.proofs, rest)
+			continue
+		}
 		a.patterns = append(a.patterns, line)
 	}
 	return a, sc.Err()
@@ -70,6 +81,12 @@ func (a *AllowList) Match(loc string) bool {
 // be gone.
 func (a *AllowList) MatchMemo(loc string) bool {
 	return a != nil && matchPatterns(a.memos, loc)
+}
+
+// MatchProof reports whether the proofreading marks of the original at loc
+// are allowed to be gone.
+func (a *AllowList) MatchProof(loc string) bool {
+	return a != nil && matchPatterns(a.proofs, loc)
 }
 
 func matchPatterns(patterns []string, loc string) bool {
@@ -175,7 +192,7 @@ type Change struct {
 
 // Finding is one preservation result.
 type Finding struct {
-	What     string   `json:"what"` // memo, memoEnd, tables, table, pictures, trackChanges
+	What     string   `json:"what"` // memo, memoEnd, proofMark, proofMarks, tables, table, pictures, trackChanges
 	Loc      string   `json:"loc,omitempty"`
 	Orig     string   `json:"orig"`
 	New      string   `json:"new"`
@@ -371,7 +388,59 @@ func (r *Report) preservation(orig, cur *model.Document, pairs []pair, allow *Al
 	}
 
 	countCheck("pictures", len(osum.Pictures), len(nsum.Pictures))
+	r.proofMarks(orig, cur, allow)
 	countCheck("trackChanges", osum.TrackChanges, nsum.TrackChanges)
+}
+
+// proofMarks flags proofreading marks the new document lost. A mark is found
+// again by its kind and the text it carries, first with the same text under
+// it. Marks info does not list, such as those in a text box, are counted.
+func (r *Report) proofMarks(orig, cur *model.Document, allow *AllowList) {
+	marks := func(d *model.Document) (list []model.ProofMark, unlisted int) {
+		for _, n := range d.ProofCounts {
+			unlisted += n
+		}
+		list = d.Summary.ProofMarks
+		return list, unlisted - len(list)
+	}
+	olist, ohidden := marks(orig)
+	nlist, nhidden := marks(cur)
+	used := make([]bool, len(nlist))
+	find := func(m model.ProofMark, text bool) bool {
+		for i, n := range nlist {
+			if !used[i] && n.Kind == m.Kind && n.Insert == m.Insert && (!text || n.Text == m.Text) {
+				used[i] = true
+				return true
+			}
+		}
+		return false
+	}
+	var left []model.ProofMark
+	for _, m := range olist {
+		if !find(m, true) {
+			left = append(left, m)
+		}
+	}
+	for _, m := range left {
+		if find(m, false) {
+			continue
+		}
+		sev := Violation
+		if allow.MatchProof(m.Loc) {
+			sev = Info
+		}
+		what := m.Kind
+		if m.Text != "" {
+			what += " " + m.Text
+		}
+		if m.Insert != "" {
+			what += " -> " + m.Insert
+		}
+		r.Preserved = append(r.Preserved, Finding{What: "proofMark", Loc: m.Loc, Orig: what, Severity: sev})
+	}
+	if nhidden < ohidden {
+		r.Preserved = append(r.Preserved, Finding{What: "proofMarks", Orig: fmt.Sprint(ohidden), New: fmt.Sprint(nhidden), Severity: Violation})
+	}
 }
 
 // memoEnds flags memos whose field was closed in the original but has no

@@ -39,6 +39,14 @@ type Spec struct {
 //	                                    (.../t0/r1): count empty rows, or one
 //	                                    row per entry of rows, each a list of
 //	                                    the texts of its new cells
+//	proof_mark     loc, mark, find, text, all
+//	                                    add a proofreading mark: right after
+//	                                    find (space, insert, punct) or over it
+//	                                    (join, delete, replace); text is what
+//	                                    insert, punct and replace put there
+//	delete_proof_mark  loc|all, mark, find
+//	                                    delete a proofreading mark that starts
+//	                                    at loc, or every one with all
 //
 // set_text, insert_after and insert_before also take char_shape, a loc
 // whose character shape the new text gets instead of the usual one.
@@ -58,6 +66,7 @@ type Op struct {
 	WidthMM   float64    `json:"width_mm,omitempty"`
 	Count     int        `json:"count,omitempty"`
 	Rows      [][]string `json:"rows,omitempty"`
+	Mark      string     `json:"mark,omitempty"`
 }
 
 // maxRows caps the rows one insert_row adds, so a typo in count does not
@@ -171,16 +180,21 @@ func (o *Op) check() error {
 				}
 			}
 		}
+	case "proof_mark", "delete_proof_mark":
+		err = o.checkProof()
 	case "":
 		err = fmt.Errorf("op is required")
 	default:
-		err = fmt.Errorf("unknown op (want set_text, replace, insert_after, insert_before, delete, add_memo, delete_memo, image or insert_row)")
+		err = fmt.Errorf("unknown op (want set_text, replace, insert_after, insert_before, delete, add_memo, delete_memo, image, insert_row, proof_mark or delete_proof_mark)")
 	}
 	if err == nil && o.Op != "insert_row" && (o.Count != 0 || o.Rows != nil) {
 		err = fmt.Errorf("count and rows are only for insert_row")
 	}
 	if err == nil && o.Op != "add_memo" && o.ReplyTo != "" {
 		err = fmt.Errorf("reply_to is only for add_memo")
+	}
+	if err == nil && o.Mark != "" && o.Op != "proof_mark" && o.Op != "delete_proof_mark" {
+		err = fmt.Errorf("mark is only for proof_mark and delete_proof_mark")
 	}
 	if err == nil && o.CharShape != "" {
 		switch o.Op {

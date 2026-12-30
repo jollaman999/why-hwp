@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -219,6 +220,13 @@ func (ed *editor) memoRange(m *newMemo) error {
 	if !m.whole && e.owner != "" {
 		return fmt.Errorf("%s: another op replaces all text of the paragraph; leave find out to put the memo on the new text", m.p.loc)
 	}
+	for _, r := range e.proofs {
+		apart := m.to.before(r.first) || r.last.before(m.from)
+		around := !r.first.before(m.from) && !m.to.before(r.last)
+		if !apart && !around && !r.holds(m) {
+			return fmt.Errorf("%s: the text takes in only a part of the text of a proof_mark; choose text that is all inside it or takes it all in", m.p.loc)
+		}
+	}
 	stays := false
 	for t := m.from.t; t <= m.to.t; t++ {
 		for a, x := range e.ts[t].atoms {
@@ -239,7 +247,7 @@ func (ed *editor) memoRange(m *newMemo) error {
 		widened = false
 		for _, f := range sec.fields {
 			end, ok := sec.ends[f.id]
-			if f.p.cont != m.p.cont || !ok {
+			if f.p.cont != m.p.cont || !ok || sec.fieldDeleted(f.id) {
 				continue
 			}
 			from, to := f.start, end.span[1]
@@ -291,19 +299,41 @@ func (ed *editor) placeMemo(m *newMemo, begin, end string) error {
 		return "</" + sec.pfx + ":t>" + x + string(sec.raw[ts.start:ts.tagEnd])
 	}
 
+	// A proofreading mark added on the same text shares an end with the memo.
+	// The one that holds the other has to start first and end last.
+	inFrom, inTo := false, -1
+	for i, r := range e.proofs {
+		if r.holds(m) {
+			inFrom = inFrom || r.first == m.from
+			if r.last == m.to {
+				inTo = i
+			}
+		}
+	}
+
 	tc, ts := e.ts[m.from.t], m.p.ts[m.from.t]
 	switch at, _ := e.atomSpan(m.from); {
+	case inFrom:
+		a := &tc.atoms[m.from.a]
+		a.pre = append(a.pre, split(ts, begin))
+		tc.changed = true
 	case m.begin < at:
 		e.at = append(e.at, insert{m.begin, begin})
 	case m.from.a == 0 && len(tc.head) == 0:
 		e.at = append(e.at, insert{ts.start, begin})
 	default:
 		a := &tc.atoms[m.from.a]
-		a.pre = append(a.pre, split(ts, begin))
+		a.pre = append([]string{split(ts, begin)}, a.pre...)
 		tc.changed = true
 	}
 
 	tc, ts = e.ts[m.to.t], m.p.ts[m.to.t]
+	if inTo >= 0 {
+		a := &tc.atoms[m.to.a]
+		a.after = slices.Insert(a.after, slices.Index(a.after, e.proofs[inTo].end), split(ts, end))
+		tc.changed = true
+		return nil
+	}
 	_, at := e.atomSpan(m.to)
 	if m.end > at {
 		e.at = append(e.at, insert{m.end, end})

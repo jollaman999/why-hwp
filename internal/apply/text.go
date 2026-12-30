@@ -18,10 +18,9 @@ type atom struct {
 
 	mark  bool     // newly deleted (tracked)
 	drop  bool     // removed (not tracked)
+	pre   []string // XML written right before this atom: starts of new memos and proofreading marks
 	after []string // XML written right after this atom
-
-	pre  []string // XML written before this atom: starts of new memos
-	post []string // XML written after after: ends of new memos
+	post  []string // XML written after after: ends of new memos
 }
 
 type atomKind int

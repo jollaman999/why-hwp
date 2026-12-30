@@ -182,6 +182,7 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 		return nil, fmt.Errorf("%w: no BodyText/Section streams", ErrNotHWP)
 	}
 	sum.Sections = len(sections)
+	doc.ProofCounts = map[string]int{}
 	w := &walker{doc: doc}
 	var tally model.ChangeTally
 	for i, name := range sections {
@@ -200,6 +201,7 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 			author, date := changes.origin(r.id)
 			tally.Add(author, date, r.change == model.Deleted)
 		})
+		countProof(tree, doc.ProofCounts)
 	}
 	sum.ChangeAuthors = tally.Authors
 	w.pairMemos()
@@ -1031,6 +1033,7 @@ func (w *walker) para(n *node, loc string) paraResult {
 	var box model.Spans
 	u := paraText(n)
 	tables, ci := 0, 0
+	var proofs []openProof
 	for i := 0; i < len(u); {
 		c := u[i]
 		if c >= 32 {
@@ -1053,6 +1056,8 @@ func (w *walker) para(n *node, loc string) paraResult {
 				t.str("\t", cs.at(i))
 			}
 			if c == 4 {
+				t.flush()
+				proofs = w.proofEnd(proofs, t.sp)
 				w.fieldEnd(cs.at(i))
 			}
 			i += 8
@@ -1077,6 +1082,12 @@ func (w *walker) para(n *node, loc string) paraResult {
 					memo = len(w.doc.Summary.Memos)
 				}
 				w.openFields = append(w.openFields, memo)
+				if typ, command := proofField(id, ctrl); typ != "" {
+					t.flush()
+					sum := &w.doc.Summary
+					proofs = append(proofs, openProof{len(w.openFields), len(sum.ProofMarks), t.sp.Len()})
+					sum.ProofMarks = append(sum.ProofMarks, model.NewProofMark(loc, typ, command))
+				}
 			}
 			if ctrl == nil {
 				continue
@@ -1102,6 +1113,10 @@ func (w *walker) para(n *node, loc string) paraResult {
 			// captions carry their own paragraph lists; they are not part
 			// of the paragraph text.
 		}
+	}
+	t.flush()
+	for _, o := range proofs {
+		w.proofText(o, t.sp)
 	}
 	brk := cs.brk | w.outer
 	return paraResult{spans: t.spans(), box: box, brk: brk, whole: t.covered() & brk}

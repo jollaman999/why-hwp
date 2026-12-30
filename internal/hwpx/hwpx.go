@@ -71,7 +71,7 @@ func Parse(zr *zip.Reader) (*model.Document, error) {
 		if err := readSection(f, i, doc); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		err := changeMarks(f, func(deleted bool, tc string) {
+		err := changeMarks(f, doc, func(deleted bool, tc string) {
 			sum.TrackChanges++
 			c := recs.changes[tc]
 			tally.Add(recs.authors[c.authorID], c.date, deleted)
@@ -268,14 +268,18 @@ func readHeader(f *zip.File, sum *model.Summary) (changeRecords, error) {
 }
 
 // changeMarks calls each for the tracked insertions and deletions of one
-// section that ChangeMarks counts.
-func changeMarks(f *zip.File, each func(deleted bool, tc string)) error {
+// section that ChangeMarks counts, and adds the proofreading marks of the
+// section to doc.ProofCounts.
+func changeMarks(f *zip.File, doc *model.Document, each func(deleted bool, tc string)) error {
 	rc, err := limits.Open(f)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	return eachChangeMark(rc, each)
+	if doc.ProofCounts == nil {
+		doc.ProofCounts = map[string]int{}
+	}
+	return scanMarks(rc, doc.ProofCounts, each)
 }
 
 // ChangeMarks counts the tracked insertions and deletions in the section
@@ -287,7 +291,7 @@ func changeMarks(f *zip.File, each func(deleted bool, tc string)) error {
 // markers whose TcId is in tc are counted.
 func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 	n := 0
-	err := eachChangeMark(r, func(_ bool, id string) {
+	err := scanMarks(r, map[string]int{}, func(_ bool, id string) {
 		if tc == nil || tc[id] {
 			n++
 		}
@@ -295,9 +299,10 @@ func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 	return n, err
 }
 
-// eachChangeMark calls each for every range ChangeMarks counts, with whether
-// it is a deletion and its TcId.
-func eachChangeMark(r io.Reader, each func(deleted bool, tc string)) error {
+// scanMarks calls each for every range ChangeMarks counts, with whether it
+// is a deletion and its TcId, and adds the proofreading marks of the section
+// to proofs by type.
+func scanMarks(r io.Reader, proofs map[string]int, each func(deleted bool, tc string)) error {
 	dec := xml.NewDecoder(r)
 	type mark struct{ kind, id string }
 	// Open ranges by the number of the last thing seen before them. One covers
@@ -340,6 +345,11 @@ func eachChangeMark(r io.Reader, each func(deleted bool, tc string)) error {
 				inText++
 			case "run":
 			default:
+				if t.Name.Local == "fieldBegin" {
+					if typ := ProofType(t); typ != "" {
+						proofs[typ]++
+					}
+				}
 				things++
 			}
 		case xml.EndElement:
@@ -514,6 +524,7 @@ func (w *walker) para(loc string) (paraText, error) {
 	tables := 0
 	depth := 0
 	inRun := false
+	var proofs []openProof
 	for {
 		tok, err := w.dec.Token()
 		if err != nil {
@@ -561,7 +572,18 @@ func (w *walker) para(loc string) (paraText, error) {
 					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
 					continue
 				}
+				if typ := ProofType(t); typ != "" {
+					o, err := w.proofBegin(t, typ, loc, sp.Len())
+					if err != nil {
+						return paraText{}, err
+					}
+					proofs = append(proofs, o)
+					continue
+				}
 			case "fieldEnd":
+				if id := attr(t, "beginIDRef"); id != "" {
+					proofs = w.proofEnd(proofs, id, sp)
+				}
 				if i, ok := w.memos[attr(t, "beginIDRef")]; ok {
 					w.doc.Summary.Memos[i].End = model.MemoEndFound
 					if w.change()&model.Deleted != 0 {
@@ -597,6 +619,7 @@ func (w *walker) para(loc string) (paraText, error) {
 			depth++
 		case xml.EndElement:
 			if depth == 0 {
+				w.proofEnd(proofs, "", sp)
 				brk := w.brk | w.change()
 				return paraText{spans: sp, box: box, brk: brk, whole: w.cover & brk}, nil
 			}
@@ -829,6 +852,7 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 	doc := w.doc
 	bi := len(doc.Blocks)
 	ti, mi, pi := len(doc.Summary.Tables), len(doc.Summary.Memos), len(doc.Summary.Pictures)
+	pri := len(doc.Summary.ProofMarks)
 
 	paras := 0
 	depth := 0
@@ -885,6 +909,9 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 			}
 			for i := mi; i < len(doc.Summary.Memos); i++ {
 				fix(&doc.Summary.Memos[i].Loc)
+			}
+			for i := pri; i < len(doc.Summary.ProofMarks); i++ {
+				fix(&doc.Summary.ProofMarks[i].Loc)
 			}
 			for i := pi; i < len(doc.Summary.Pictures); i++ {
 				fix(&doc.Summary.Pictures[i].Loc)
