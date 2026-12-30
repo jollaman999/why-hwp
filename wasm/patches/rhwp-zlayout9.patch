@@ -1,13 +1,14 @@
 # rhwp symbol substitutes for why-hwp: fit a symbol drawn as its display substitute to
 # its source program's advance, also when the run's own face is installed.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and every
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
 # earlier wasm/patches/*.patch in name order; apply this after
 # rhwp-zlayout8.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
+index 7ea0009..76ff9e4 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -3897,0 +3898,23 @@ impl Renderer for SvgRenderer {
+@@ -3920,0 +3921,23 @@ impl Renderer for SvgRenderer {
 +        // why-hwp: a symbol whose layout advance is its source program's (Wingdings
 +        // U+F0FC is 1609/2048 em) but which is drawn as its display substitute (U+2714)
 +        // in whatever face has that glyph. Its glyph is fitted to the advance whether or
@@ -31,15 +32,16 @@ diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
 +                            .is_some_and(|program| program.advance_em(source).is_some())
 +                })
 +        };
-@@ -4062,0 +4086 @@ impl Renderer for SvgRenderer {
+@@ -4085,0 +4109 @@ impl Renderer for SvgRenderer {
 +                        draws_program_substitute(*char_idx, cluster_str),
-@@ -4283,0 +4308 @@ impl Renderer for SvgRenderer {
+@@ -4316,0 +4341 @@ impl Renderer for SvgRenderer {
 +                    draws_program_substitute(*char_idx, cluster_str),
-@@ -4808,0 +4834 @@ fn svg_cluster_text_length_attrs(
+@@ -4846,0 +4872 @@ fn svg_cluster_text_length_attrs(
 +    program_substitute: bool,
-@@ -4856,0 +4883 @@ fn svg_cluster_text_length_attrs(
+@@ -4894,0 +4921 @@ fn svg_cluster_text_length_attrs(
 +            || program_substitute
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
+index bea5874..f399663 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
 @@ -1802,0 +1803,42 @@ fn wingdings_pua_uses_wingdings_only_when_supplied() {

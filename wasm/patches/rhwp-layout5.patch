@@ -1,5 +1,5 @@
 # rhwp equation and line-end fixes for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and
 # wasm/patches/rhwp-layout.patch, rhwp-layout2.patch, rhwp-layout3.patch and
 # rhwp-layout4.patch; apply this after rhwp-layout4.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
@@ -31,10 +31,10 @@
 #   svg_render.rs, pdf.rs, layout/paragraph_layout.rs and
 #   layout/text_measurement.rs cover these changes.
 diff --git a/src/document_core/queries/rendering.rs b/src/document_core/queries/rendering.rs
-index fdf92b57f4..9214868663 100644
+index 2bcebe8..3af8196 100644
 --- a/src/document_core/queries/rendering.rs
 +++ b/src/document_core/queries/rendering.rs
-@@ -2022 +2022,5 @@ impl DocumentCore {
+@@ -2239 +2239,5 @@ impl DocumentCore {
 -            svg_pages.push(self.render_layer_tree_svg(&tree)?);
 +            svg_pages.push(
 +                crate::renderer::equation::svg_render::with_structure_glyph_hints(|| {
@@ -42,10 +42,10 @@ index fdf92b57f4..9214868663 100644
 +                })?,
 +            );
 diff --git a/src/renderer/equation/accent_outline.rs b/src/renderer/equation/accent_outline.rs
-index 2cc9c08781..79121f2d29 100644
+index 75993ed..58136cc 100644
 --- a/src/renderer/equation/accent_outline.rs
 +++ b/src/renderer/equation/accent_outline.rs
-@@ -180,0 +181,11 @@ fn append_head(
+@@ -166,0 +167,11 @@ pub(super) fn commands(
 +
 +/// Start, end and centre line of the rule that `commands` draws for a bar:
 +/// the one closed rectangle this module builds.
@@ -58,7 +58,7 @@ index 2cc9c08781..79121f2d29 100644
 +    }
 +}
 diff --git a/src/renderer/equation/brace_stretch.rs b/src/renderer/equation/brace_stretch.rs
-index 6aa0fe3e71..3c45137a17 100644
+index 6aa0fe3..3c45137 100644
 --- a/src/renderer/equation/brace_stretch.rs
 +++ b/src/renderer/equation/brace_stretch.rs
 @@ -31,0 +32,11 @@ fn project(out: &mut Vec<Command>, glyph: Glyph, map: impl Fn((f64, f64)) -> (f6
@@ -74,7 +74,7 @@ index 6aa0fe3e71..3c45137a17 100644
 +}
 +
 diff --git a/src/renderer/equation/font_frame_metrics.rs b/src/renderer/equation/font_frame_metrics.rs
-index d601595231..3bf1795279 100644
+index d601595..3bf1795 100644
 --- a/src/renderer/equation/font_frame_metrics.rs
 +++ b/src/renderer/equation/font_frame_metrics.rs
 @@ -99,0 +100,17 @@ pub(super) fn for_size_at_dpi(fs: f64, dpi: f64) -> Option<FontFrameMetrics> {
@@ -121,10 +121,10 @@ index d601595231..3bf1795279 100644
 +    }
 +}
 diff --git a/src/renderer/equation/layout.rs b/src/renderer/equation/layout.rs
-index c654c1b0f9..69757c34ef 100644
+index 9264618..9724864 100644
 --- a/src/renderer/equation/layout.rs
 +++ b/src/renderer/equation/layout.rs
-@@ -1323,0 +1324,126 @@ mod tests {
+@@ -1343,0 +1344,126 @@ mod tests {
 +
 +    fn hyhwpeq_layout(script: &str, base_unit: i32) -> LayoutBox {
 +        let dpi = crate::renderer::DEFAULT_DPI;
@@ -252,7 +252,7 @@ index c654c1b0f9..69757c34ef 100644
 +        assert!(rise.abs() < 1e-9, "second row {rise}");
 +    }
 diff --git a/src/renderer/equation/layout/cases_columns.rs b/src/renderer/equation/layout/cases_columns.rs
-index 701267b578..f3bd14f6b7 100644
+index 701267b..f3bd14f 100644
 --- a/src/renderer/equation/layout/cases_columns.rs
 +++ b/src/renderer/equation/layout/cases_columns.rs
 @@ -75,0 +76,14 @@ impl EqLayout {
@@ -284,7 +284,7 @@ index 701267b578..f3bd14f6b7 100644
 +                    height,
 +                    baseline,
 diff --git a/src/renderer/equation/layout/limit_geometry.rs b/src/renderer/equation/layout/limit_geometry.rs
-index 4afddea2bb..33aaa36473 100644
+index 4afddea..33aaa36 100644
 --- a/src/renderer/equation/layout/limit_geometry.rs
 +++ b/src/renderer/equation/layout/limit_geometry.rs
 @@ -17,0 +18 @@ impl EqLayout {
@@ -313,7 +313,7 @@ index 4afddea2bb..33aaa36473 100644
 -            height: height.max(name_box.as_ref().map_or(0.0, |name| name.height)),
 +            height: height.max(name_box.as_ref().map_or(0.0, |name| name.y + name.height)),
 diff --git a/src/renderer/equation/script_fraction_frame.rs b/src/renderer/equation/script_fraction_frame.rs
-index 69310a1e39..6629ba14e7 100644
+index 69310a1..6629ba1 100644
 --- a/src/renderer/equation/script_fraction_frame.rs
 +++ b/src/renderer/equation/script_fraction_frame.rs
 @@ -27,0 +28,24 @@ const REDUCED: [[u32; 5]; 7] = [
@@ -409,10 +409,10 @@ index 69310a1e39..6629ba14e7 100644
 +    }
 +}
 diff --git a/src/renderer/equation/svg_render.rs b/src/renderer/equation/svg_render.rs
-index 4c4d6a94f9..d6e73e28cd 100644
+index d49c113..b1caa29 100644
 --- a/src/renderer/equation/svg_render.rs
 +++ b/src/renderer/equation/svg_render.rs
-@@ -35,0 +36,368 @@ pub fn render_equation_svg(layout: &LayoutBox, color: &str, base_font_size: f64)
+@@ -63,0 +64,368 @@ fn render_equation(
 +thread_local! {
 +    static PDF_STRUCTURE_GLYPHS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 +    static STRUCTURE_GLYPH_HINTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -454,7 +454,7 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +            equation.font_size,
 +        )
 +    };
-+    if render() != equation.svg_content {
++    if *render() != *equation.svg_content {
 +        return None;
 +    }
 +    Some(render_equation_svg_with_structure_glyphs(
@@ -781,35 +781,35 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +    (!glyphs.is_empty()).then_some((color, glyphs))
 +}
 +
-@@ -143 +511 @@ fn render_box(
--                svg.push_str(&format!(
+@@ -208 +576 @@ fn render_box(
+-                svg.content.push_str(&format!(
 +                let path = format!(
-@@ -146 +514,6 @@ fn render_box(
+@@ -211 +579,6 @@ fn render_box(
 -                ));
 +                );
 +                let glyph = paint
 +                    .is_none()
 +                    .then(|| roman_letter_glyph(text, commands, x, y, fs))
 +                    .flatten();
-+                push_structure(svg, color, &[glyph], &path);
-@@ -201 +574 @@ fn render_box(
--            svg.push_str(&format!(
++                push_structure(&mut svg.content, color, &[glyph], &path);
+@@ -287 +660 @@ fn render_box(
+-            svg.content.push_str(&format!(
 +            let rule = format!(
-@@ -206 +579,3 @@ fn render_box(
+@@ -292 +665,3 @@ fn render_box(
 -            ));
 +            );
 +            let glyph = rule_glyph(x + rule_start, x + rule_end, line_y, fs);
-+            push_structure(svg, color, &[glyph], &rule);
-@@ -216,2 +591,2 @@ fn render_box(
--            svg.push_str(&format!(
++            push_structure(&mut svg.content, color, &[glyph], &rule);
+@@ -302,2 +677,2 @@ fn render_box(
+-            svg.content.push_str(&format!(
 -                "<path d=\"{}\" transform=\"translate({x:.4},{y:.4})\" fill=\"{color}\"/>\n",
 +            let radical = format!(
 +                "<path d=\"{}\" transform=\"translate({x:.4},{y:.4})\" fill=\"{color}\"/>\n<line x1=\"{:.4}\" y1=\"{:.4}\" x2=\"{:.4}\" y2=\"{:.4}\" stroke=\"{color}\" stroke-width=\"{:.4}\"/>\n",
-@@ -219,3 +593,0 @@ fn render_box(
+@@ -305,3 +679,0 @@ fn render_box(
 -            ));
--            svg.push_str(&format!(
+-            svg.content.push_str(&format!(
 -                "<line x1=\"{:.4}\" y1=\"{:.4}\" x2=\"{:.4}\" y2=\"{:.4}\" stroke=\"{color}\" stroke-width=\"{:.4}\"/>\n",
-@@ -225 +597,11 @@ fn render_box(
+@@ -311 +683,11 @@ fn render_box(
 -            ));
 +            );
 +            let glyphs = [
@@ -821,9 +821,9 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +                    fs,
 +                ),
 +            ];
-+            push_structure(svg, color, &glyphs, &radical);
-@@ -430 +812,11 @@ fn render_box(
--                    svg.push_str(&format!("<path d=\"{path}\" transform=\"translate({x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
++            push_structure(&mut svg.content, color, &glyphs, &radical);
+@@ -526 +908,11 @@ fn render_box(
+-                    svg.content.push_str(&format!("<path d=\"{path}\" transform=\"translate({x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
 +                    let glyphs = delimiter_glyphs(
 +                        left,
 +                        right,
@@ -834,9 +834,9 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +                        y,
 +                        fs,
 +                    );
-+                    push_structure(svg, color, &glyphs, &format!("<path d=\"{path}\" transform=\"translate({x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
-@@ -456 +848,11 @@ fn render_box(
--                    svg.push_str(&format!("<path d=\"{path}\" transform=\"translate({right_x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
++                    push_structure(&mut svg.content, color, &glyphs, &format!("<path d=\"{path}\" transform=\"translate({x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
+@@ -552 +944,11 @@ fn render_box(
+-                    svg.content.push_str(&format!("<path d=\"{path}\" transform=\"translate({right_x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
 +                    let glyphs = delimiter_glyphs(
 +                        right,
 +                        left,
@@ -847,11 +847,11 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +                        y,
 +                        fs,
 +                    );
-+                    push_structure(svg, color, &glyphs, &format!("<path d=\"{path}\" transform=\"translate({right_x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
-@@ -484 +886 @@ fn render_box(
--                svg.push_str(&format!(
++                    push_structure(&mut svg.content, color, &glyphs, &format!("<path d=\"{path}\" transform=\"translate({right_x:.4},{y:.4})\" fill=\"{color}\"/>\n"));
+@@ -580 +982 @@ fn render_box(
+-                svg.content.push_str(&format!(
 +                let path = format!(
-@@ -487 +889,8 @@ fn render_box(
+@@ -583 +985,8 @@ fn render_box(
 -                ));
 +                );
 +                let glyph = (*kind == DecoKind::Bar)
@@ -860,8 +860,8 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +                    .and_then(|(start, end, center)| {
 +                        rule_glyph(x + start, x + end, y + center, fs)
 +                    });
-+                push_structure(svg, color, &[glyph], &path);
-@@ -811,0 +1221,146 @@ mod tests {
++                push_structure(&mut svg.content, color, &[glyph], &path);
+@@ -915,0 +1325,146 @@ mod tests {
 +    fn structure_glyphs(script: &str) -> (String, Vec<StructureGlyph>) {
 +        let ast = EqParser::new(tokenize(script)).parse();
 +        let layout = EqLayout::new(20.0).layout(&ast);
@@ -1009,32 +1009,10 @@ index 4c4d6a94f9..d6e73e28cd 100644
 +    }
 +
 diff --git a/src/renderer/equation/variable_outline.rs b/src/renderer/equation/variable_outline.rs
-index 6c44526b1b..b436d7aa1b 100644
+index 245c071..e0c8d2e 100644
 --- a/src/renderer/equation/variable_outline.rs
 +++ b/src/renderer/equation/variable_outline.rs
-@@ -208,0 +209,11 @@ pub(super) fn commands(
-+    let roman_rise = if italic {
-+        0.0
-+    } else {
-+        // 정체 ASCII 프로그램의 기준선 차이. em 단위와 같은 Print 격자를 사용한다.
-+        (fs * 600.0 / dpi * 70.0 / 1024.0).floor() * dpi / 600.0
-+    };
-+    let origin = baseline - super::negation_geometry::math_origin_shift(fs, dpi) - roman_rise;
-+    commands_at_origin(ch, fs, origin, italic)
-+}
-+
-+fn commands_at_origin(ch: char, fs: f64, origin: f64, italic: bool) -> Option<Vec<Command>> {
-@@ -234,6 +244,0 @@ pub(super) fn commands(
--    let roman_rise = if italic {
--        0.0
--    } else {
--        // 정체 ASCII 프로그램의 기준선 차이. em 단위와 같은 Print 격자를 사용한다.
--        (fs * 600.0 / dpi * 70.0 / 1024.0).floor() * dpi / 600.0
--    };
-@@ -246 +251 @@ pub(super) fn commands(
--        origin: baseline - super::negation_geometry::math_origin_shift(fs, dpi) - roman_rise,
-+        origin,
-@@ -252,0 +258,12 @@ pub(super) fn commands(
+@@ -263,0 +264,12 @@ pub(super) fn commands_at_origin(
 +
 +/// Baseline of the roman HyhwpEQ letter that `outline` stands for: where the
 +/// origin of `commands` put the glyph's y = 0. `None` when `outline` is not
@@ -1048,10 +1026,10 @@ index 6c44526b1b..b436d7aa1b 100644
 +    (reference.len() == outline.len() && (ax - bx).abs() < 1e-9).then_some(by - ay)
 +}
 diff --git a/src/renderer/layout/paragraph_layout.rs b/src/renderer/layout/paragraph_layout.rs
-index f265d47f93..c014307838 100755
+index 210b79c..a4316ff 100755
 --- a/src/renderer/layout/paragraph_layout.rs
 +++ b/src/renderer/layout/paragraph_layout.rs
-@@ -1600,0 +1601,19 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1640,0 +1641,19 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 +) -> f64 {
 +    trailing_blank_width_after_last_inline_object(
 +        line,
@@ -1071,24 +1049,24 @@ index f265d47f93..c014307838 100755
 +    stop_on_underline: bool,
 +    _measure_width: fn(&str, &TextStyle) -> f64,
 +    ideographic_space: bool,
-@@ -1619 +1638,2 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1659 +1678,2 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 -        let mut trailing_spaces = effective_text_for_metrics(run)
 +        let run_text = effective_text_for_metrics(run);
 +        let mut trailing_spaces = run_text
-@@ -1622 +1642 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1662 +1682 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 -            .take_while(|c| *c == ' ')
 +            .take_while(|c| *c == ' ' || (ideographic_space && *c == '\u{3000}'))
-@@ -1637 +1657,3 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
+@@ -1677 +1697,3 @@ pub(crate) fn trailing_space_width_after_last_inline_object(
 -        width += estimate_text_width_exact(&" ".repeat(trailing_spaces), &ts);
 +        let tail_start = run_text.chars().count() - trailing_spaces;
 +        let tail: String = run_text.chars().skip(tail_start).collect();
 +        width += estimate_text_width_exact(&tail, &ts);
-@@ -8763 +8785 @@ impl LayoutEngine {
+@@ -9291 +9313 @@ impl LayoutEngine {
 -                    trailing_space_width_after_last_inline_object(
 +                    trailing_blank_width_after_last_inline_object(
-@@ -8773,0 +8796 @@ impl LayoutEngine {
+@@ -9301,0 +9324 @@ impl LayoutEngine {
 +                        right_align_excludes_trailing_ws,
-@@ -13681,0 +13705,70 @@ mod trailing_tac_width_tests {
+@@ -14628,0 +14652,70 @@ mod trailing_tac_width_tests {
 +#[cfg(test)]
 +mod trailing_ideographic_space_tests {
 +    use super::{
@@ -1160,14 +1138,14 @@ index f265d47f93..c014307838 100755
 +}
 +
 diff --git a/src/renderer/layout/text_measurement.rs b/src/renderer/layout/text_measurement.rs
-index 3bdc3cba8a..07b4abe9f8 100644
+index 27a9dba..98bc431 100644
 --- a/src/renderer/layout/text_measurement.rs
 +++ b/src/renderer/layout/text_measurement.rs
-@@ -2821,0 +2822,3 @@ fn measure_scalar_advance<'a>(
+@@ -3172,0 +3173,3 @@ fn measure_scalar_advance<'a>(
 +            // 한컴 Print의 HFT 한양중고딕·한양신명조에서 U+2013·U+2265·「」도 전각으로 전진한다.
 +            || (style.source_font_is_hft
 +                && matches!(c, '\u{2013}' | '\u{2265}' | '\u{300C}' | '\u{300D}'))
-@@ -4470,0 +4474,22 @@ mod tests {
+@@ -4937,0 +4941,22 @@ mod tests {
 +    #[test]
 +    fn hft_fallback_advances_ks_symbols_fullwidth() {
 +        let m = EmbeddedTextMeasurer;
@@ -1191,10 +1169,10 @@ index 3bdc3cba8a..07b4abe9f8 100644
 +    }
 +
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index 6ab0e21f79..d00c7f5d16 100644
+index 5862345..655b9fa 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -2008,0 +2009,52 @@ fn decode_missing_hancom_equation_glyphs<'a>(
+@@ -2252,0 +2253,52 @@ fn decode_missing_hancom_equation_glyphs<'a>(
 +/// Equation structures that Hancom Office paints with HyhwpEQ glyphs arrive
 +/// as `<g data-hyhwpeq="...">` groups around the paths that draw them. Paint
 +/// the glyphs when the font database holds the face; otherwise drop the group
@@ -1247,14 +1225,14 @@ index 6ab0e21f79..d00c7f5d16 100644
 +    std::borrow::Cow::Owned(out)
 +}
 +
-@@ -2776,0 +2829,6 @@ where
+@@ -3027,0 +3080,6 @@ where
 +        let structure_svg = apply_hancom_equation_structure_glyphs(
 +            svg,
 +            !missing_equation_families
 +                .contains(&crate::renderer::equation::hancom_glyphs::FONT_FAMILY),
 +        );
 +        let svg: &str = &structure_svg;
-@@ -3384,0 +3443,58 @@ mod tests {
+@@ -3724,0 +3783,58 @@ mod tests {
 +    #[test]
 +    fn equation_structure_glyphs_are_painted_only_with_the_hancom_face() {
 +        let path = "<line x1=\"1.00\" y1=\"2.00\" x2=\"16.00\" y2=\"2.00\" stroke=\"#102030\" stroke-width=\"0.40\"/>\n";
@@ -1314,12 +1292,13 @@ index 6ab0e21f79..d00c7f5d16 100644
 +    }
 +
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index e52c567fba..6364cc4572 100644
+index 237fd32..3a87fd8 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -1293 +1293,4 @@ impl SvgRenderer {
--                self.output.push_str(&eq.svg_content);
-+                match super::equation::svg_render::structure_glyph_fragment(eq) {
-+                    Some(fragment) => self.output.push_str(&fragment),
-+                    None => self.output.push_str(&eq.svg_content),
-+                }
+@@ -1297 +1297,5 @@ impl SvgRenderer {
+-                let equation_svg = if self.profile == crate::paint::RenderProfile::Print {
++                let equation_svg = if let Some(fragment) =
++                    super::equation::svg_render::structure_glyph_fragment(eq)
++                {
++                    std::borrow::Cow::Owned(fragment)
++                } else if self.profile == crate::paint::RenderProfile::Print {

@@ -703,6 +703,25 @@ impl Database {
         self.faces.get(id.0)
     }
 
+    /// why-hwp: runs p on the raw name table of a face without reading the
+    /// rest of the font file.
+    pub fn with_name_table<P, T>(&self, id: ID, p: P) -> Option<T>
+    where
+        P: FnOnce(&[u8]) -> T,
+    {
+        let (source, index) = self.face_source(id)?;
+        #[cfg(all(feature = "fs", not(feature = "memmap"), any(target_os = "wasi", test)))]
+        if let Source::File(path) = &source {
+            if let Ok(Some(data)) = read_name_table(path, index) {
+                return Some(p(&data));
+            }
+        }
+        source.with_data(|data| {
+            let raw_face = ttf_parser::RawFace::parse(data, index).ok()?;
+            raw_face.table(NAME_TAG).map(p)
+        })?
+    }
+
     /// Returns font face storage and the face index by `ID`.
     pub fn face_source(&self, id: ID) -> Option<(Source, u32)> {
         self.face(id).map(|info| (info.source.clone(), info.index))
@@ -975,6 +994,30 @@ fn scan_file_once(path: &std::path::Path) -> Result<std::sync::Arc<Vec<FaceInfo>
     Ok(all.entry(path.to_path_buf()).or_insert(faces).clone())
 }
 
+#[cfg(all(feature = "fs", not(feature = "memmap"), any(target_os = "wasi", test)))]
+fn read_name_table(path: &std::path::Path, index: u32) -> Result<Option<Vec<u8>>, std::io::Error> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let mut head = Vec::new();
+    (&mut file).take(SCAN_HEAD_LEN).read_to_end(&mut head)?;
+    let raw_face = match ttf_parser::RawFace::parse(&head, index) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let record = match raw_face
+        .table_records
+        .binary_search_by(|record| record.tag.cmp(&NAME_TAG))
+    {
+        Some((_, v)) => v,
+        None => return Ok(None),
+    };
+    let mut data = Vec::new();
+    file.seek(SeekFrom::Start(record.offset as u64))?;
+    file.take(record.length as u64).read_to_end(&mut data)?;
+    Ok((data.len() == record.length as usize).then(|| data))
+}
+
 // How much of a font file is read for its table directories. The largest seen
 // in a Linux and a Windows font folder ends before 3 KB; past this the whole
 // file is read as before.
@@ -1206,6 +1249,39 @@ mod why_hwp_tests {
         assert_eq!(c[0].style, Style::Normal);
 
         assert!(scan_file(&dir.join("missing.ttf")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn name_table_is_read_without_the_file() {
+        let dir = std::env::temp_dir().join(format!("fontdb-name-table-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("font.ttc");
+
+        // The second directory lies past SCAN_HEAD_LEN, so its face takes
+        // the way that reads the whole file.
+        let far = SCAN_HEAD_LEN as usize + 4000;
+        let mut ttc = Vec::new();
+        ttc.extend(b"ttcf");
+        ttc.extend(0x00010000u32.to_be_bytes());
+        ttc.extend(2u32.to_be_bytes());
+        ttc.extend(20u32.to_be_bytes());
+        ttc.extend((far as u32).to_be_bytes());
+        ttc.extend(plain_face(20, "Near", 400, false));
+        ttc.resize(far, 0);
+        ttc.extend(plain_face(far, "Far", 400, false));
+        std::fs::write(&path, &ttc).unwrap();
+
+        assert_eq!(read_name_table(&path, 0).unwrap(), Some(name_table("Near", "Near-PS")));
+        assert_eq!(read_name_table(&path, 1).unwrap(), None);
+
+        let mut db = Database::new();
+        db.load_font_file(&path).unwrap();
+        let tables: Vec<Vec<u8>> = db
+            .faces()
+            .map(|f| db.with_name_table(f.id, |t| t.to_vec()).unwrap())
+            .collect();
+        assert_eq!(tables, [name_table("Near", "Near-PS"), name_table("Far", "Far-PS")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

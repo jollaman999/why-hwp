@@ -1,21 +1,22 @@
 # rhwp vertical metrics for why-hwp: give a display substitute's glyphs the source
 # face's /Ascent and /Descent in the PDF font descriptor.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and every
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
 # earlier wasm/patches/*.patch in name order; apply this after
 # rhwp-zlayout7.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
 diff --git a/src/renderer/font_metrics_data.rs b/src/renderer/font_metrics_data.rs
-index 33a95d4677..ef4bb387af 100644
+index a42edac..40f1a8e 100644
 --- a/src/renderer/font_metrics_data.rs
 +++ b/src/renderer/font_metrics_data.rs
-@@ -13 +13 @@ mod vertical;
--pub(crate) use vertical::{font_line_box_em, win_descent_em};
-+pub(crate) use vertical::{font_line_box_em, source_typo_vertical_em, win_descent_em};
+@@ -14 +14,2 @@ pub(crate) use vertical::{
+-    bottom_aligned_descent_em, font_line_box_em, top_aligned_ascent_em, win_descent_em,
++    bottom_aligned_descent_em, font_line_box_em, source_typo_vertical_em,
++    top_aligned_ascent_em, win_descent_em,
 diff --git a/src/renderer/font_metrics_vertical.rs b/src/renderer/font_metrics_vertical.rs
-index 8fc6acb747..6d088babd6 100644
+index 78dcd17..ca2e872 100644
 --- a/src/renderer/font_metrics_vertical.rs
 +++ b/src/renderer/font_metrics_vertical.rs
-@@ -98,0 +99,115 @@ pub(crate) fn win_descent_em(name: &str, bold: bool, italic: bool) -> Option<f64
+@@ -156,0 +157,115 @@ pub(crate) fn bottom_aligned_descent_em(name: &str, bold: bool, italic: bool) ->
 +
 +/// why-hwp: OS/2 sTypoAscender and sTypoDescender of source TrueType programs,
 +/// read from the font files (Windows: gulim.ttc, batang.ttc, malgun.ttf,
@@ -132,12 +133,12 @@ index 8fc6acb747..6d088babd6 100644
 +    }
 +}
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index 99681b932c..d46cedc246 100644
+index 71c6b25..dcd2702 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -2595,0 +2596 @@ pub fn svg2pdf_to_chunk(
+@@ -2839,0 +2840 @@ pub fn svg2pdf_to_chunk(
 +    conversion.source_vertical_metrics = Some(source_vertical_metrics);
-@@ -2633,0 +2635,8 @@ struct ConvertedSvgPage {
+@@ -2877,0 +2879,8 @@ struct ConvertedSvgPage {
 +/// why-hwp: /Ascent and /Descent of a source face that SVG text names first and
 +/// is drawn with a display substitute (see `display_substitute_source_family`).
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -146,7 +147,7 @@ index 99681b932c..d46cedc246 100644
 +    Some(((ascent * 1000.0) as f32, (descent * 1000.0) as f32))
 +}
 +
-@@ -3613,0 +3623,76 @@ mod tests {
+@@ -3954,0 +3964,76 @@ mod tests {
 +    #[test]
 +    fn display_substitute_glyphs_carry_source_face_vertical_metrics() {
 +        let mut options = usvg::Options::default();
@@ -224,19 +225,19 @@ index 99681b932c..d46cedc246 100644
 +    }
 +
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index 3f980fdaa1..4785deeba6 100644
+index f9de779..7ea0009 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -3773,0 +3774,2 @@ impl Renderer for SvgRenderer {
+@@ -3796,0 +3797,2 @@ impl Renderer for SvgRenderer {
 +        let source_font_family = display_substitute_source_family(style)
 +            .map(|source| format!("'{}',{}", source, font_family));
-@@ -3863 +3865,4 @@ impl Renderer for SvgRenderer {
+@@ -3886 +3888,4 @@ impl Renderer for SvgRenderer {
 -                measured_family.as_ref().unwrap_or(&font_family)
 +                measured_family
 +                    .as_ref()
 +                    .or(source_font_family.as_ref())
 +                    .unwrap_or(&font_family)
-@@ -4876,0 +4882,25 @@ fn draws_with_display_substitute(style: &TextStyle) -> bool {
+@@ -4914,0 +4920,25 @@ fn draws_with_display_substitute(style: &TextStyle) -> bool {
 +/// why-hwp: the source face of a run painted with a display substitute, when the
 +/// typographic ascender and descender of its program are known. It goes first in
 +/// the run's `font-family` list. It is not installed, so the substitute after it
@@ -263,7 +264,7 @@ index 3f980fdaa1..4785deeba6 100644
 +}
 +
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
-index 4af9881f51..bea5874383 100644
+index 4af9881..bea5874 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
 @@ -1727,0 +1728,38 @@ fn test_svg_display_substitute_is_fitted_to_source_advance() {
@@ -306,7 +307,7 @@ index 4af9881f51..bea5874383 100644
 +}
 +
 diff --git a/vendor/svg2pdf/src/lib.rs b/vendor/svg2pdf/src/lib.rs
-index b4eb7ceb24..c453069050 100644
+index b4eb7ce..c453069 100644
 --- a/vendor/svg2pdf/src/lib.rs
 +++ b/vendor/svg2pdf/src/lib.rs
 @@ -167,0 +168,9 @@ pub struct ConversionOptions {
@@ -322,7 +323,7 @@ index b4eb7ceb24..c453069050 100644
 @@ -176,0 +186 @@ impl Default for ConversionOptions {
 +            source_vertical_metrics: None,
 diff --git a/vendor/svg2pdf/src/render/text.rs b/vendor/svg2pdf/src/render/text.rs
-index dc157ebb37..a7ff10d1a7 100644
+index dc157eb..a7ff10d 100644
 --- a/vendor/svg2pdf/src/render/text.rs
 +++ b/vendor/svg2pdf/src/render/text.rs
 @@ -58 +58,6 @@ pub fn write_font(chunk: &mut Chunk, alloc: &mut RefAllocator, font: &mut Font)
@@ -413,7 +414,7 @@ index dc157ebb37..a7ff10d1a7 100644
 @@ -552,0 +620 @@ pub fn fill_fonts(group: &Group, ctx: &mut Context, fontdb: &fontdb::Database) -
 +                                            vertical,
 diff --git a/vendor/svg2pdf/src/util/context.rs b/vendor/svg2pdf/src/util/context.rs
-index 833abd3b73..f9b2680cca 100644
+index 833abd3..f9b2680 100644
 --- a/vendor/svg2pdf/src/util/context.rs
 +++ b/vendor/svg2pdf/src/util/context.rs
 @@ -7 +7 @@ use {

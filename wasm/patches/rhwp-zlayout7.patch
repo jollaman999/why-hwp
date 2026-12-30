@@ -1,6 +1,6 @@
 # rhwp print geometry for why-hwp: place and size the glyphs of a run with a
 # character width ratio as Hancom Office's PDF print does.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and every
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
 # earlier wasm/patches/*.patch in name order; apply this after
 # rhwp-zlayout5.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
@@ -27,7 +27,7 @@
 #   TrueType, at that Tz; layout and the start of every word are unchanged.
 diff --git a/src/renderer/gdi_text_out.rs b/src/renderer/gdi_text_out.rs
 new file mode 100644
-index 0000000000..0ea4c7a9af
+index 0000000..0ea4c7a
 --- /dev/null
 +++ b/src/renderer/gdi_text_out.rs
 @@ -0,0 +1,967 @@
@@ -999,16 +999,16 @@ index 0000000000..0ea4c7a9af
 +    }
 +}
 diff --git a/src/renderer/mod.rs b/src/renderer/mod.rs
-index d723fc0718..3ba2abe00d 100644
+index 0cc9d88..b364e4b 100644
 --- a/src/renderer/mod.rs
 +++ b/src/renderer/mod.rs
 @@ -49,0 +50 @@ pub(crate) mod form_caption;
 +pub(crate) mod gdi_text_out;
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index 404930a919..3f980fdaa1 100644
+index 54520e4..f9de779 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -3777,0 +3778,8 @@ impl Renderer for SvgRenderer {
+@@ -3800,0 +3801,8 @@ impl Renderer for SvgRenderer {
 +        // why-hwp: a TrueType run with a width ratio is drawn as Hancom Office prints it.
 +        let gdi_text_out = (script_advance_scale == 1.0)
 +            .then(|| super::gdi_text_out::GdiTextOut::for_style(style))
@@ -1017,10 +1017,10 @@ index 404930a919..3f980fdaa1 100644
 +            .as_ref()
 +            .and_then(|out| out.draw_ratio())
 +            .unwrap_or(ratio);
-@@ -3891 +3899 @@ impl Renderer for SvgRenderer {
+@@ -3914 +3922 @@ impl Renderer for SvgRenderer {
 -        let char_positions =
 +        let laid_positions =
-@@ -3892,0 +3901,7 @@ impl Renderer for SvgRenderer {
+@@ -3915,0 +3924,7 @@ impl Renderer for SvgRenderer {
 +        let char_positions: std::borrow::Cow<[f64]> = match gdi_text_out
 +            .as_ref()
 +            .and_then(|out| out.origins(metric_text, x, &laid_positions))
@@ -1028,7 +1028,7 @@ index 404930a919..3f980fdaa1 100644
 +            Some(origins) => std::borrow::Cow::Owned(origins),
 +            None => std::borrow::Cow::Borrowed(&laid_positions[..]),
 +        };
-@@ -3957 +3972,9 @@ impl Renderer for SvgRenderer {
+@@ -3980 +3995,9 @@ impl Renderer for SvgRenderer {
 -            super::glyph_fit_positions(metric_text, style, layout_positions, &char_positions);
 +            super::glyph_fit_positions(metric_text, style, layout_positions, &laid_positions);
 +        let fit_positions: std::borrow::Cow<[f64]> =

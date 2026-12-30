@@ -1,5 +1,5 @@
 # rhwp layout fixes for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh.
 # Zero-context diff (apply with git apply --unidiff-zero).
 #
 # - text_measurement.rs, font_metrics_technical_symbols.rs, font_metrics_data.rs:
@@ -19,13 +19,13 @@
 #   patch; the bullet test is kept.
 
 diff --git a/src/document_core/queries/rendering.rs b/src/document_core/queries/rendering.rs
-index 073f2d3421..b8b2ba7891 100644
+index 3378b15..524f354 100644
 --- a/src/document_core/queries/rendering.rs
 +++ b/src/document_core/queries/rendering.rs
-@@ -9067 +9067 @@ impl DocumentCore {
+@@ -9791 +9791 @@ impl DocumentCore {
 -        Ok(Self::extract_render_tree_text(&tree.root))
 +        Ok(Self::extract_render_tree_text(&tree.root, &self.styles))
-@@ -9070,4 +9070,27 @@ impl DocumentCore {
+@@ -9794,4 +9794,27 @@ impl DocumentCore {
 -    fn extract_render_tree_text(root: &crate::renderer::render_tree::RenderNode) -> String {
 -        use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 -
@@ -57,32 +57,32 @@ index 073f2d3421..b8b2ba7891 100644
 +            has_token: &mut bool,
 +            styles: &ResolvedStyleSet,
 +        ) {
-@@ -9075,0 +9099 @@ impl DocumentCore {
+@@ -9799,0 +9823 @@ impl DocumentCore {
 +                    let list_head = !*has_token && is_list_head_run(tr, styles);
-@@ -9082,0 +9107,3 @@ impl DocumentCore {
+@@ -9806,0 +9831,3 @@ impl DocumentCore {
 +                    if list_head {
 +                        out.push(' ');
 +                    }
-@@ -9113 +9140 @@ impl DocumentCore {
+@@ -9837 +9864 @@ impl DocumentCore {
 -                collect_line_text(child, out, has_token);
 +                collect_line_text(child, out, has_token, styles);
-@@ -9166 +9193 @@ impl DocumentCore {
+@@ -9890 +9917 @@ impl DocumentCore {
 -        fn collect_page_lines(node: &RenderNode, lines: &mut Vec<String>) {
 +        fn collect_page_lines(node: &RenderNode, lines: &mut Vec<String>, styles: &ResolvedStyleSet) {
-@@ -9178 +9205 @@ impl DocumentCore {
+@@ -9902 +9929 @@ impl DocumentCore {
 -                collect_line_text(node, &mut line, &mut has_token);
 +                collect_line_text(node, &mut line, &mut has_token, styles);
-@@ -9203 +9230 @@ impl DocumentCore {
+@@ -9927 +9954 @@ impl DocumentCore {
 -                    collect_line_text(child, &mut line, &mut has_token);
 +                    collect_line_text(child, &mut line, &mut has_token, styles);
-@@ -9216 +9243 @@ impl DocumentCore {
+@@ -9940 +9967 @@ impl DocumentCore {
 -                    collect_page_lines(child, &mut child_lines);
 +                    collect_page_lines(child, &mut child_lines, styles);
-@@ -9235 +9262 @@ impl DocumentCore {
+@@ -9959 +9986 @@ impl DocumentCore {
 -        collect_page_lines(root, &mut lines);
 +        collect_page_lines(root, &mut lines, styles);
 diff --git a/src/renderer/composer/punctuation_slots.rs b/src/renderer/composer/punctuation_slots.rs
-index d1bfd41345..172b3a94c0 100644
+index abdc7ca..2032c4b 100644
 --- a/src/renderer/composer/punctuation_slots.rs
 +++ b/src/renderer/composer/punctuation_slots.rs
 @@ -6 +6 @@ use crate::renderer::style_resolver::ResolvedCharStyle;
@@ -100,10 +100,10 @@ index d1bfd41345..172b3a94c0 100644
 +            || style.ratio_for_lang(origin) != style.ratio_for_lang(1)))
 +    .then_some(origin)
 diff --git a/src/renderer/composer/tests.rs b/src/renderer/composer/tests.rs
-index e7090ec0c8..b676f7e0ac 100644
+index 12391da..9b8bdf0 100644
 --- a/src/renderer/composer/tests.rs
 +++ b/src/renderer/composer/tests.rs
-@@ -2550,0 +2551,30 @@ fn recalculating_vpos_keeps_the_room_of_a_paragraph_without_stored_lines() {
+@@ -2597,0 +2598,30 @@ fn recalculating_vpos_keeps_the_room_of_a_paragraph_without_stored_lines() {
 +
 +/// 영문 뒤 공백도 한글 슬롯의 em·장평으로 전진한다(한글 장평 98%·영문 100%).
 +#[test]
@@ -135,10 +135,10 @@ index e7090ec0c8..b676f7e0ac 100644
 +    assert!((width - 8.0).abs() < 1e-6, "같은 장평: 공백 {width}");
 +}
 diff --git a/src/renderer/equation/layout/source_font_symbol.rs b/src/renderer/equation/layout/source_font_symbol.rs
-index 4f6b20517e..5e7de7281c 100644
+index f43fc33..578995a 100644
 --- a/src/renderer/equation/layout/source_font_symbol.rs
 +++ b/src/renderer/equation/layout/source_font_symbol.rs
-@@ -79 +79,6 @@ pub(super) fn layout(text: &str, fs: f64, dpi: f64) -> Option<LayoutBox> {
+@@ -83 +83,6 @@ pub(super) fn layout(text: &str, fs: f64, dpi: f64) -> Option<LayoutBox> {
 -            kind: LayoutKind::MathSymbol(text.to_owned()),
 +            kind: LayoutKind::FontGlyph {
 +                text: text.to_owned(),
@@ -147,7 +147,7 @@ index 4f6b20517e..5e7de7281c 100644
 +                outline: None,
 +            },
 diff --git a/src/renderer/equation/parser.rs b/src/renderer/equation/parser.rs
-index dd8dbbe1be..cb68f0045c 100644
+index dd8dbbe..cb68f00 100644
 --- a/src/renderer/equation/parser.rs
 +++ b/src/renderer/equation/parser.rs
 @@ -74,0 +75 @@ pub struct EqParser {
@@ -184,24 +184,24 @@ index dd8dbbe1be..cb68f0045c 100644
 +}
 +
 diff --git a/src/renderer/equation/parser_commands.rs b/src/renderer/equation/parser_commands.rs
-index 63876b4614..9a6ff264a5 100644
+index 63876b4..9a6ff26 100644
 --- a/src/renderer/equation/parser_commands.rs
 +++ b/src/renderer/equation/parser_commands.rs
 @@ -315,0 +316 @@ impl EqParser {
 +                && !self.function_thin_space
 diff --git a/src/renderer/font_metrics_data.rs b/src/renderer/font_metrics_data.rs
-index 3868125ac9..3c98c8e501 100644
+index 5e9d39a..8150bdc 100644
 --- a/src/renderer/font_metrics_data.rs
 +++ b/src/renderer/font_metrics_data.rs
-@@ -631,0 +632 @@ pub(crate) fn find_metric_decision<'a>(
+@@ -686,0 +687 @@ pub(crate) fn find_metric_decision<'a>(
 +/// Bold 표가 수집하지 않았을 뿐 결측으로 확인되지 않은 글자는 이 표의 폭으로 잰다.
-@@ -876,0 +878 @@ mod tests {
+@@ -936,0 +938 @@ mod tests {
 +            ("한컴 윤고딕 250", "Haan YGodic 250"),
 diff --git a/src/renderer/font_metrics_technical_symbols.rs b/src/renderer/font_metrics_technical_symbols.rs
-index 47b83e080a..37269702da 100644
+index 63701dd..e058d2b 100644
 --- a/src/renderer/font_metrics_technical_symbols.rs
 +++ b/src/renderer/font_metrics_technical_symbols.rs
-@@ -90,0 +91,8 @@ fn verified_technical_symbol_entry(metric: &FontMetric, ch: char) -> Option<(boo
+@@ -109,0 +110,8 @@ fn verified_technical_symbol_entry(metric: &FontMetric, ch: char) -> Option<(boo
 +    // HANBatang.ttf 0dbeb7b1…f014(HCR Batang Regular)의 상자 그리기 128자 cmap/hmtx는
 +    // 모두 970/1000em이다. 한/글 2024 Print는 8pt `─` 48자를 7.76pt 간격으로 놓는다.
 +    if (0x2500..=0x257F).contains(&(ch as u32))
@@ -211,7 +211,7 @@ index 47b83e080a..37269702da 100644
 +        return Some((true, 970));
 +    }
 diff --git a/src/renderer/glyph_fit.rs b/src/renderer/glyph_fit.rs
-index 1b7ff675f2..30984d3ea1 100644
+index cd66a72..860728b 100644
 --- a/src/renderer/glyph_fit.rs
 +++ b/src/renderer/glyph_fit.rs
 @@ -13,0 +14,8 @@ fn has_positive_source_tracking(style: &TextStyle) -> bool {
@@ -248,7 +248,7 @@ index 1b7ff675f2..30984d3ea1 100644
 @@ -78 +82 @@ pub(crate) fn glyph_fit_positions<'a>(
 -        || positive_source_tracking
 +        || source_tracking
-@@ -321,0 +326,26 @@ pub(crate) fn canvas_cluster_fit(
+@@ -374,0 +379,26 @@ pub(crate) fn canvas_cluster_fit(
 +
 +#[cfg(test)]
 +mod tests {
@@ -276,10 +276,10 @@ index 1b7ff675f2..30984d3ea1 100644
 +    }
 +}
 diff --git a/src/renderer/layout/paragraph_layout/list_marker_geometry.rs b/src/renderer/layout/paragraph_layout/list_marker_geometry.rs
-index 9f8ccb9da4..f1f5330df1 100644
+index e3cf925..f41ce7a 100644
 --- a/src/renderer/layout/paragraph_layout/list_marker_geometry.rs
 +++ b/src/renderer/layout/paragraph_layout/list_marker_geometry.rs
-@@ -233,0 +234,24 @@ pub(super) fn list_marker_geometry_for(
+@@ -240,0 +241,24 @@ pub(super) fn list_marker_geometry_for(
 +
 +#[cfg(test)]
 +mod tests {
@@ -305,10 +305,10 @@ index 9f8ccb9da4..f1f5330df1 100644
 +    }
 +}
 diff --git a/src/renderer/layout/tests.rs b/src/renderer/layout/tests.rs
-index e42dd6736e..ba3d36a854 100644
+index aa49ff0..58dce48 100644
 --- a/src/renderer/layout/tests.rs
 +++ b/src/renderer/layout/tests.rs
-@@ -3502,0 +3503,95 @@ fn source_fragment_tab_record_boundaries_preserve_dynamic_stop() {
+@@ -3522,0 +3523,95 @@ fn source_fragment_tab_record_boundaries_preserve_dynamic_stop() {
 +
 +#[test]
 +fn caption_bullet_paragraph_draws_marker_before_body() {
@@ -405,10 +405,10 @@ index e42dd6736e..ba3d36a854 100644
 +    );
 +}
 diff --git a/src/renderer/layout/text_measurement.rs b/src/renderer/layout/text_measurement.rs
-index bd15716898..f72e667147 100644
+index 021884a..8d64b1d 100644
 --- a/src/renderer/layout/text_measurement.rs
 +++ b/src/renderer/layout/text_measurement.rs
-@@ -1953 +1953,15 @@ fn measure_char_width_embedded_decision_for_font<'a>(
+@@ -1991 +1991,15 @@ fn measure_char_width_embedded_decision_for_font<'a>(
 -        let Some(glyph_w) = verified_true_type_width.or_else(|| mm.metric.get_width(c)) else {
 +        // [#8079] 굵은 글자는 Bold 면으로 그리되 전진폭은 같은 family 보통 면의 값이다.
 +        // 보통 표에 없는 글자는 Bold 폭을 그대로 쓴다(결측을 0 폭으로 만들지 않는다).
@@ -425,7 +425,7 @@ index bd15716898..f72e667147 100644
 +                })
 +            })
 +        else {
-@@ -1962,7 +1976 @@ fn measure_char_width_embedded_decision_for_font<'a>(
+@@ -2000,7 +2014 @@ fn measure_char_width_embedded_decision_for_font<'a>(
 -        // [#8079] 굵은 글자는 Bold 면으로 그리되 전진폭은 같은 family 보통 면의 값이다.
 -        // 보통 표에 없는 글자는 Bold 폭을 그대로 쓴다(결측을 0 폭으로 만들지 않는다).
 -        let glyph_w = regular_bold_advance
@@ -434,7 +434,7 @@ index bd15716898..f72e667147 100644
 -            .and_then(|regular| regular.get_width(c))
 -            .unwrap_or(glyph_w);
 +        let glyph_w = regular_w.unwrap_or(glyph_w);
-@@ -2409,3 +2417,11 @@ fn measure_scalar_advance<'a>(
+@@ -2496,3 +2504,11 @@ fn measure_scalar_advance<'a>(
 -        let metric_character = cluster_glyph
 -            .filter(|glyph| ('가'..='힣').contains(glyph))
 -            .unwrap_or(c);
@@ -449,7 +449,7 @@ index bd15716898..f72e667147 100644
 +        } else {
 +            c
 +        };
-@@ -4704,0 +4721,29 @@ mod tests {
+@@ -5171,0 +5188,29 @@ mod tests {
 +    #[test]
 +    fn hcr_batang_symbol_slot_uses_font_hmtx() {
 +        let m = EmbeddedTextMeasurer;
@@ -480,10 +480,22 @@ index bd15716898..f72e667147 100644
 +    }
 +
 diff --git a/src/renderer/pdf.rs b/src/renderer/pdf.rs
-index 5490ddf02e..00db6019e3 100644
+index 59fdeca..ec2833b 100644
 --- a/src/renderer/pdf.rs
 +++ b/src/renderer/pdf.rs
-@@ -1821,0 +1822,73 @@ pub fn pdf_font_fallback_selector_with_limits(
+@@ -1854,7 +1854,4 @@ fn compatibility_pdf_font_resolver(
+-    let mut resolver = usvg::FontResolver {
+-        select_fallback: pdf_font_fallback_selector_with_limits(
+-            PDF_FONT_FALLBACK_INDEX_MAX_CHARS,
+-            PDF_FONT_FALLBACK_INDEX_MAX_FACE_SLOTS,
+-        ),
+-        ..Default::default()
+-    };
++    let mut resolver = pdf_font_resolver_with_limits(
++        PDF_FONT_FALLBACK_INDEX_MAX_CHARS,
++        PDF_FONT_FALLBACK_INDEX_MAX_FACE_SLOTS,
++    );
+@@ -2068,0 +2066,73 @@ pub fn pdf_font_fallback_selector_with_limits(
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 +#[derive(Debug, Default)]
 +struct PdfFontFamilyChains {
@@ -557,10 +569,7 @@ index 5490ddf02e..00db6019e3 100644
 +    }
 +}
 +
-@@ -2459 +2532 @@ where
--    options.font_resolver.select_fallback = pdf_font_fallback_selector_with_limits(
-+    options.font_resolver = pdf_font_resolver_with_limits(
-@@ -2981,0 +3055,53 @@ mod tests {
+@@ -3322,0 +3393,53 @@ mod tests {
 +    #[test]
 +    fn font_fallback_follows_svg_family_list_before_database_order() {
 +        use usvg::fontdb::{Database, FaceInfo, Language, Source, Stretch, Style, Weight, ID};

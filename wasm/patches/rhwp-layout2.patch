@@ -1,10 +1,11 @@
 # More rhwp layout fixes for why-hwp, measured against Hangul 2024 output.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and
 # wasm/patches/rhwp-layout.patch; apply this after rhwp-layout.patch.
 # Zero-context diff (apply with git apply --unidiff-zero).
 #
-# - serializer/hwpx/mod.rs: an HWP5 document's print settings (DOC_DATA) go to
-#   settings.xml PrintInfo when converting to hwpx, so Hangul keeps 2-up printing.
+# - serializer/hwpx/mod.rs: tests that an HWP5 document's print settings
+#   (DOC_DATA) go to settings.xml PrintInfo when converting to hwpx. Since rhwp
+#   v0.9.3 rhwp does this itself.
 # - layout.rs: a paragraph-anchored table in a host paragraph that holds only
 #   spaces sits at the paragraph top when the stored line positions show the
 #   space line was pushed below it.
@@ -16,16 +17,16 @@
 # - composer/tests.rs, layout/tests.rs, layout/text_measurement.rs,
 #   font_metrics_data.rs and svg/tests.rs cover these changes.
 diff --git a/src/renderer/composer/punctuation_slots.rs b/src/renderer/composer/punctuation_slots.rs
-index 172b3a94c0..047e6515e3 100644
+index 2032c4b..fef2a0f 100644
 --- a/src/renderer/composer/punctuation_slots.rs
 +++ b/src/renderer/composer/punctuation_slots.rs
-@@ -207,0 +208 @@ pub(super) fn try_resolve_run_slots<S: crate::storage::Storage>(
+@@ -228,0 +229 @@ pub(super) fn try_resolve_run_slots<S: crate::storage::Storage>(
 +                            || space_origin(ch, run.lang_index, style) != run.neutral_space_origin
 diff --git a/src/renderer/composer/tests.rs b/src/renderer/composer/tests.rs
-index b676f7e0ac..f4fd3ad606 100644
+index 9b8bdf0..57e38ef 100644
 --- a/src/renderer/composer/tests.rs
 +++ b/src/renderer/composer/tests.rs
-@@ -2580,0 +2581,57 @@ fn latin_neutral_space_advances_with_hangul_slot_ratio() {
+@@ -2627,0 +2628,57 @@ fn latin_neutral_space_advances_with_hangul_slot_ratio() {
 +
 +/// 저장된 줄의 영문 run도 공백만 한글 슬롯 em·장평으로 전진하도록 나뉜다.
 +#[test]
@@ -84,10 +85,10 @@ index b676f7e0ac..f4fd3ad606 100644
 +    assert!((width - 16.0 * 0.5 * 0.98).abs() < 1e-6, "공백 {width}");
 +}
 diff --git a/src/renderer/font_metrics_data.rs b/src/renderer/font_metrics_data.rs
-index 3c98c8e501..9330fa50cc 100644
+index 8150bdc..6b9d311 100644
 --- a/src/renderer/font_metrics_data.rs
 +++ b/src/renderer/font_metrics_data.rs
-@@ -859,0 +860,13 @@ mod tests {
+@@ -919,0 +920,13 @@ mod tests {
 +    #[test]
 +    fn hci_poppy_bold_middle_dot_keeps_original_program_advance() {
 +        assert_eq!(
@@ -102,15 +103,15 @@ index 3c98c8e501..9330fa50cc 100644
 +    }
 +
 diff --git a/src/renderer/font_metrics_overlays.rs b/src/renderer/font_metrics_overlays.rs
-index 52706ff213..bb6ca3e4f8 100644
+index 48fdb32..33ad787 100644
 --- a/src/renderer/font_metrics_overlays.rs
 +++ b/src/renderer/font_metrics_overlays.rs
-@@ -26,0 +27,4 @@ pub(crate) fn implicit_symbol_advance_em(character: char) -> Option<f64> {
+@@ -28,0 +29,4 @@ pub(crate) fn implicit_symbol_advance_em(character: char) -> Option<f64> {
 +        // 맑은 고딕 run의 U+F0FC를 한컴 2024 Print는 Wingdings로 그린다.
 +        // CIDFontType2 /W 785이고 wingding.ttf hmtx도 1609/2048이다.
 +        // 표시용 ✔의 대체 글꼴 전각 폭으로 재지 않는다.
 +        '\u{F0FC}' => Some(1609.0 / 2048.0),
-@@ -97,0 +102,12 @@ static ORIGINAL_GLYPH_METRICS: &[OriginalGlyphMetric] = &[
+@@ -93,0 +98,12 @@ static ORIGINAL_GLYPH_METRICS: &[OriginalGlyphMetric] = &[
 +    // fdi-2025q2 한컴2024 Print 9쪽 T15(Type3, 굵은 런): ToUnicode 00B7,
 +    // Widths 384, FontMatrix.001. 굵은 원본 HCI Poppy도 고유 폭은 일반과 같고
 +    // 굵기 전진은 문자 측정 walk가 따로 더한다. 대체 Palatino의 0.25em으로
@@ -124,10 +125,10 @@ index 52706ff213..bb6ca3e4f8 100644
 +        em_units: 1000,
 +    },
 diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
-index 96d4a89e8a..7d610168f8 100644
+index 69f9feb..8766f11 100644
 --- a/src/renderer/layout.rs
 +++ b/src/renderer/layout.rs
-@@ -2396,0 +2397,52 @@ fn tac_paragraph_tail_stored_line_top(
+@@ -2698,0 +2699,52 @@ fn tac_paragraph_tail_stored_line_top(
 +/// 공백만 있는 host 문단의 줄을 자기 아래로 밀어낸 문단 기준 자리차지 표인가.
 +///
 +/// 한/글은 이 표를 문단 상단(+ 세로 오프셋 + 바깥 위 여백)에 두고 공백 줄은 표 아래로
@@ -180,7 +181,7 @@ index 96d4a89e8a..7d610168f8 100644
 +    frame > 0 && i64::from(anchor.vertical_pos) - previous_end == frame
 +}
 +
-@@ -14491,0 +14544,7 @@ impl LayoutEngine {
+@@ -15707,0 +15760,7 @@ impl LayoutEngine {
 +                        } else if whitespace_host_line_pushed_below_float(
 +                            para_index.checked_sub(1).and_then(|i| paragraphs.get(i)),
 +                            para,
@@ -189,11 +190,10 @@ index 96d4a89e8a..7d610168f8 100644
 +                        ) {
 +                            para_y_for_table
 diff --git a/src/renderer/layout/tests.rs b/src/renderer/layout/tests.rs
-index ba3d36a854..7705a2fd60 100644
+index 58dce48..8bebe80 100644
 --- a/src/renderer/layout/tests.rs
 +++ b/src/renderer/layout/tests.rs
-@@ -285,0 +286,49 @@ fn issue2817_paper_anchor_behind_picture_host_keeps_no_line_advance() {
-+#[test]
+@@ -286,0 +287,49 @@ fn issue2817_paper_anchor_behind_picture_host_keeps_no_line_advance() {
 +fn whitespace_host_line_pushed_below_float_needs_exact_stored_gap() {
 +    let previous = Paragraph {
 +        line_segs: vec![LineSeg {
@@ -242,11 +242,12 @@ index ba3d36a854..7705a2fd60 100644
 +    assert!(!check(None, &host("         ", 68526)));
 +}
 +
++#[test]
 diff --git a/src/renderer/layout/text_measurement.rs b/src/renderer/layout/text_measurement.rs
-index f72e667147..be6f696361 100644
+index 8d64b1d..fe3e454 100644
 --- a/src/renderer/layout/text_measurement.rs
 +++ b/src/renderer/layout/text_measurement.rs
-@@ -4432,0 +4433,18 @@ mod tests {
+@@ -4899,0 +4900,18 @@ mod tests {
 +    #[test]
 +    fn wingdings_check_mark_pua_uses_wingdings_advance() {
 +        let m = EmbeddedTextMeasurer;
@@ -266,16 +267,16 @@ index f72e667147..be6f696361 100644
 +    }
 +
 diff --git a/src/renderer/svg.rs b/src/renderer/svg.rs
-index b02a06e62c..846635cbeb 100644
+index 74be8a2..1e868a0 100644
 --- a/src/renderer/svg.rs
 +++ b/src/renderer/svg.rs
-@@ -4134 +4134 @@ impl Renderer for SvgRenderer {
+@@ -4166 +4166 @@ impl Renderer for SvgRenderer {
 -                        "<text x=\"{:.4}\" y=\"{:.4}\" font-size=\"{}\" fill=\"{}\" \
 +                        "<text x=\"{:.4}\" y=\"{:.4}\" font-family=\"{}\" font-size=\"{}\" fill=\"{}\" \
-@@ -4137,0 +4138 @@ impl Renderer for SvgRenderer {
+@@ -4169,0 +4170 @@ impl Renderer for SvgRenderer {
 +                        escape_xml(&font_family),
 diff --git a/src/renderer/svg/tests.rs b/src/renderer/svg/tests.rs
-index 425bcffa29..d812c8c229 100644
+index 425bcff..d812c8c 100644
 --- a/src/renderer/svg/tests.rs
 +++ b/src/renderer/svg/tests.rs
 @@ -1453,0 +1454,28 @@ fn char_overlap_with_border_keeps_charsz_reduction() {
@@ -308,96 +309,10 @@ index 425bcffa29..d812c8c229 100644
 +    assert_eq!(Some(hidden), family_of("가"));
 +}
 diff --git a/src/serializer/hwpx/mod.rs b/src/serializer/hwpx/mod.rs
-index 01eee67752..56e15c3df8 100644
+index 0cee8f5..eaa42ee 100644
 --- a/src/serializer/hwpx/mod.rs
 +++ b/src/serializer/hwpx/mod.rs
-@@ -232,8 +232,2 @@ where
--    //    하드코딩 상수는 PrintInfo(확대/인쇄 설정) 등을 빠뜨린다.
--    const CROP_SETTINGS_XML: &str = concat!(
--        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>"#,
--        r#"<ha:HWPApplicationSetting xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">"#,
--        r#"<ha:CaretPosition listIDRef="0" paraIDRef="0" pos="16"/>"#,
--        r#"<config:config-item-set name="PrintInfo"><config:config-item name="PrintCropMark" type="short">1</config:config-item></config:config-item-set>"#,
--        "</ha:HWPApplicationSetting>",
--    );
-+    //    원본이 없으면(HWP5 등) DOC_DATA 의 인쇄 설정을 PrintInfo 로 옮긴다.
-+    let hwp5_settings = hwp5_print_info_settings_xml(doc);
-@@ -243,5 +237,4 @@ where
--            if doc.print_crop_marks() {
--                CROP_SETTINGS_XML.as_bytes()
--            } else {
--                SETTINGS_XML.as_bytes()
--            }
-+            hwp5_settings
-+                .as_deref()
-+                .map(str::as_bytes)
-+                .unwrap_or(SETTINGS_XML.as_bytes())
-@@ -684,0 +678,64 @@ where
-+/// HWP5 `HWPTAG_DOC_DATA` 인쇄 항목 ID 와 HWPX `settings.xml` PrintInfo 항목 (한컴 출력 순서).
-+///
-+/// ID 는 레코드의 `(u16 id, u16 type, u32 value)` 항목에서 읽는다. 0x4006·0x4010·0x401a·
-+/// 0x401f·0x4020 은 한글이 같은 HWP5 를 HWPX 로 저장한 결과와 값·유무로 대조했다.
-+/// 0x400a·0x400e·0x401d 는 대조 문서에서 모두 0 이라 순서로만 정했다.
-+const HWP5_PRINT_INFO_ITEMS: [(u16, &str, bool); 8] = [
-+    (0x400a, "PrintAutoFootNote", true),
-+    (0x400e, "PrintAutoHeadNote", true),
-+    (0x4006, "PrintMethod", false),
-+    (0x4010, "OverlapSize", false),
-+    (0x401a, "PrintCropMark", false),
-+    (0x401d, "BinderHoleType", false),
-+    (0x401f, "ZoomX", false),
-+    (0x4020, "ZoomY", false),
-+];
-+
-+/// HWP5 `HWPTAG_DOC_DATA` 의 인쇄 설정을 한컴 `settings.xml` 의 PrintInfo 로 옮긴다.
-+///
-+/// 한글은 모아 찍기(PrintMethod 4·5) 등을 이 설정에서 읽는다. 빠지면 같은 문서가
-+/// HWPX 에서 모아 찍기 없이 인쇄된다. DOC_DATA 에 인쇄 항목이 없으면 `None`.
-+fn hwp5_print_info_settings_xml(doc: &Document) -> Option<String> {
-+    let record = doc
-+        .doc_info
-+        .extra_records
-+        .iter()
-+        .find(|r| r.tag_id == crate::parser::tags::HWPTAG_DOC_DATA)?;
-+    let values: Vec<(u16, u32)> = record
-+        .data
-+        .chunks_exact(8)
-+        .map(|kv| {
-+            (
-+                u16::from_le_bytes([kv[0], kv[1]]),
-+                u32::from_le_bytes([kv[4], kv[5], kv[6], kv[7]]),
-+            )
-+        })
-+        .collect();
-+    let mut items = String::new();
-+    for (id, name, boolean) in HWP5_PRINT_INFO_ITEMS {
-+        let Some(&(_, value)) = values.iter().find(|(key, _)| *key == id) else {
-+            continue;
-+        };
-+        if boolean {
-+            let _ = write!(
-+                items,
-+                r#"<config:config-item name="{name}" type="boolean">{}</config:config-item>"#,
-+                value != 0
-+            );
-+        } else {
-+            let _ = write!(
-+                items,
-+                r#"<config:config-item name="{name}" type="short">{value}</config:config-item>"#
-+            );
-+        }
-+    }
-+    if items.is_empty() {
-+        return None;
-+    }
-+    let close = "</ha:HWPApplicationSetting>";
-+    let base = static_assets::SETTINGS_XML.trim_end().strip_suffix(close)?;
-+    Some(format!(
-+        r#"{base}<config:config-item-set name="PrintInfo">{items}</config:config-item-set>{close}"#
-+    ))
-+}
-+
-@@ -730,0 +788,73 @@ mod tests {
+@@ -728,0 +729,73 @@ mod tests {
 +    fn settings_xml_of(doc: &Document) -> String {
 +        let bytes = serialize_hwpx(doc).expect("serialize");
 +        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");

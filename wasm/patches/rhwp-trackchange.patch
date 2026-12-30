@@ -1,5 +1,5 @@
 # rhwp change tracking for why-hwp: read it from HWP and write it to HWPX.
-# Base: rhwp c5208776a (v0.9.2) after the source edits in wasm/patch-rhwp.sh and
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and
 # wasm/patches/rhwp-layout.patch to rhwp-layout7.patch; apply this after
 # rhwp-layout7.patch.
 # Zero-context diff (apply with git apply --unidiff-zero). Every hunk inserts
@@ -19,11 +19,13 @@
 #   that projection, so deleted text is kept inside its change marks.
 # - Character (0x12) and paragraph (0x13) shape change range tags become
 #   hp:run/@charTcId and hp:p/@paraTcId, as Hancom Office writes them.
+# - model/owned_work.rs: the size budget of a copied document counts the two new
+#   DocInfo fields (rhwp v0.9.3 lists every field there).
 diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
-index 9e639e8170..0ebcc5f51f 100644
+index b7080f0..4f82261 100644
 --- a/src/document_core/commands/document.rs
 +++ b/src/document_core/commands/document.rs
-@@ -241,0 +242,21 @@ impl DocumentCore {
+@@ -257,0 +258,21 @@ impl DocumentCore {
 +        let mut core = Self::open_bytes(data, password)?;
 +        // why-hwp: hidden tracked changes are projected out of the IR (`tracked_viewtext`).
 +        // Keep the file so that an HWPX export can read the sections as stored.
@@ -45,9 +47,9 @@ index 9e639e8170..0ebcc5f51f 100644
 +    }
 +
 +    fn open_bytes(data: &[u8], password: Option<&[u8]>) -> Result<DocumentCore, HwpError> {
-@@ -530,0 +552 @@ impl DocumentCore {
+@@ -614,0 +636 @@ impl DocumentCore {
 +            tracked_text_source: None,
-@@ -3666,0 +3689,21 @@ impl DocumentCore {
+@@ -3935,0 +3958,21 @@ impl DocumentCore {
 +        // why-hwp: HWPX keeps deleted text inside its change marks. While the document is
 +        // as loaded, export it from the file read again with the hidden changes kept.
 +        // An edited document has only its projected IR and is exported from that.
@@ -70,10 +72,10 @@ index 9e639e8170..0ebcc5f51f 100644
 +            }
 +        }
 diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
-index 68ad3358cb..3d261248bc 100644
+index 6921c35..289e3c3 100644
 --- a/src/document_core/mod.rs
 +++ b/src/document_core/mod.rs
-@@ -400,0 +401,9 @@ pub struct DocumentCore {
+@@ -475,0 +476,9 @@ pub struct DocumentCore {
 +    /// why-hwp: the HWP file, kept when its hidden tracked changes were projected
 +    /// out of the IR. An HWPX export of the unedited document reads it again.
 +    pub(crate) tracked_text_source: Option<TrackedTextSource>,
@@ -83,10 +85,10 @@ index 68ad3358cb..3d261248bc 100644
 +pub(crate) struct TrackedTextSource {
 +    pub(crate) data: Vec<u8>,
 +    pub(crate) password: Option<Vec<u8>>,
-@@ -738,0 +748 @@ impl DocumentCore {
+@@ -900,0 +910 @@ impl DocumentCore {
 +            tracked_text_source: None,
 diff --git a/src/model/document.rs b/src/model/document.rs
-index f2f8972762..98a42ddc39 100644
+index f2f8972..98a42dd 100644
 --- a/src/model/document.rs
 +++ b/src/model/document.rs
 @@ -99,0 +100,129 @@ pub struct RawRecord {
@@ -278,10 +280,10 @@ index f2f8972762..98a42ddc39 100644
 +        assert_eq!(TrackChangeAuthor::from_record(&hex("0500000041004200")), None);
 +    }
 diff --git a/src/model/memo_time.rs b/src/model/memo_time.rs
-index b6d36b8d49..592a4941ab 100644
+index 35c2757..ebe5094 100644
 --- a/src/model/memo_time.rs
 +++ b/src/model/memo_time.rs
-@@ -49,0 +50,38 @@ fn memo_zone() -> chrono::FixedOffset {
+@@ -65,0 +66,38 @@ fn memo_zone() -> chrono::FixedOffset {
 +
 +/// why-hwp: a change-tracking date in UTC, as HWPX writes it. HWP stores the local
 +/// time of the editing PC (year, month, day, hour, minute); Hancom Office converts it
@@ -320,11 +322,24 @@ index b6d36b8d49..592a4941ab 100644
 +        assert_eq!(super::track_change_date_in([0, 0, 0, 0, 0], &seoul), None);
 +    }
 +}
+diff --git a/src/model/owned_work.rs b/src/model/owned_work.rs
+index 9e1cf41..a2885cd 100644
+--- a/src/model/owned_work.rs
++++ b/src/model/owned_work.rs
+@@ -323,0 +324,2 @@ pub(crate) fn document_retained_bytes(
++        track_changes,
++        track_change_authors,
+@@ -340,0 +343,5 @@ pub(crate) fn document_retained_bytes(
++    meter.add(std::mem::size_of_val(track_changes.as_slice()))?;
++    meter.add(std::mem::size_of_val(track_change_authors.as_slice()))?;
++    for author in track_change_authors.iter().flatten() {
++        meter.add(author.name.len())?;
++    }
 diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
-index d12d66ac0a..077b7c06cb 100644
+index 1bbf039..4300ea7 100644
 --- a/src/model/paragraph.rs
 +++ b/src/model/paragraph.rs
-@@ -535,0 +536,20 @@ pub struct MarkpenMark {
+@@ -565,0 +566,20 @@ pub struct MarkpenMark {
 +    /// why-hwp: set when this is a change-tracking mark instead of a highlighter mark.
 +    /// Such marks are made from the 0x10/0x11 range tags when HWPX is written
 +    /// ([`Paragraph::track_change_marks`]); `color` is then unused.
@@ -345,9 +360,9 @@ index d12d66ac0a..077b7c06cb 100644
 +    pub tc_id: u32,
 +    /// `paraend` of a closing mark: the change takes the paragraph break with it.
 +    pub para_end: bool,
-@@ -693,0 +714 @@ impl Paragraph {
+@@ -723,0 +744 @@ impl Paragraph {
 +                track: None,
-@@ -698,0 +720,70 @@ impl Paragraph {
+@@ -728,0 +750,70 @@ impl Paragraph {
 +    /// why-hwp: HWPX change-tracking marks for the insertion (0x10) and deletion (0x11)
 +    /// range tags. The low 24 bits of the tag are the one-based `TcId`; `next_id`
 +    /// numbers the ranges (`Id`) in range-tag order across the document.
@@ -418,12 +433,12 @@ index d12d66ac0a..077b7c06cb 100644
 +            .map(|r| r.tag & 0x00ff_ffff)
 +    }
 +
-@@ -2674,0 +2766 @@ impl Paragraph {
+@@ -2788,0 +2880 @@ impl Paragraph {
 +                track: m.track,
-@@ -3136,0 +3229 @@ impl Paragraph {
+@@ -3261,0 +3354 @@ impl Paragraph {
 +                track: m.track,
 diff --git a/src/model/paragraph/tests.rs b/src/model/paragraph/tests.rs
-index d61deaa2c7..d78e2077f3 100644
+index d61deaa..d78e207 100644
 --- a/src/model/paragraph/tests.rs
 +++ b/src/model/paragraph/tests.rs
 @@ -1683,0 +1684,148 @@ fn shift_for_inline_control_insert_leaves_earlier_lines_alone() {
@@ -576,7 +591,7 @@ index d61deaa2c7..d78e2077f3 100644
 +    assert_eq!(tab.para_shape_change_tc_id(), None);
 +}
 diff --git a/src/model/raw_provenance.rs b/src/model/raw_provenance.rs
-index 8067ef5a3e..ba379ba67e 100644
+index 3c90429..b094d3f 100644
 --- a/src/model/raw_provenance.rs
 +++ b/src/model/raw_provenance.rs
 @@ -143,0 +144,3 @@ pub fn doc_info_model_digest(doc_info: &DocInfo, doc_props: &DocProperties) -> [
@@ -584,7 +599,7 @@ index 8067ef5a3e..ba379ba67e 100644
 +        track_changes: _,
 +        track_change_authors: _,
 diff --git a/src/parser/doc_info.rs b/src/parser/doc_info.rs
-index b229af85dd..f87618864b 100644
+index e8dd7b1..8ff7d81 100644
 --- a/src/parser/doc_info.rs
 +++ b/src/parser/doc_info.rs
 @@ -147,0 +148,11 @@ pub fn parse_doc_info(data: &[u8]) -> Result<(DocInfo, DocProperties), DocInfoEr
@@ -600,16 +615,16 @@ index b229af85dd..f87618864b 100644
 +                    );
 +                }
 diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
-index db90c150ef..48f4dffeb1 100644
+index 769632f..cf07244 100644
 --- a/src/parser/hwpx/section.rs
 +++ b/src/parser/hwpx/section.rs
-@@ -1157,0 +1158 @@ fn parse_paragraph_body(
+@@ -1279,0 +1280 @@ fn parse_paragraph_body(
 +                        track: None,
 diff --git a/src/parser/mod.rs b/src/parser/mod.rs
-index b93101e68c..9380cf83b3 100644
+index 38688f0..761ba40 100644
 --- a/src/parser/mod.rs
 +++ b/src/parser/mod.rs
-@@ -888,0 +889,19 @@ enum ShadowMarginProducer {
+@@ -889,0 +890,19 @@ enum ShadowMarginProducer {
 +thread_local! {
 +    /// why-hwp: parse HWP5 sections as stored, hidden tracked changes included.
 +    static KEEP_TRACKED_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -629,7 +644,7 @@ index b93101e68c..9380cf83b3 100644
 +    f()
 +}
 +
-@@ -896 +915,5 @@ fn parse_visible_section(
+@@ -897 +916,5 @@ fn parse_visible_section(
 -    let projected = tracked_viewtext::project(data, doc_info)?;
 +    let projected = if KEEP_TRACKED_TEXT.with(|keep| keep.get()) {
 +        None
@@ -637,7 +652,7 @@ index b93101e68c..9380cf83b3 100644
 +        tracked_viewtext::project(data, doc_info)?
 +    };
 diff --git a/src/parser/pdf/allocation.rs b/src/parser/pdf/allocation.rs
-index 7ff5d4bc5f..3ee53d1177 100644
+index e733987..c047c0c 100644
 --- a/src/parser/pdf/allocation.rs
 +++ b/src/parser/pdf/allocation.rs
 @@ -318,0 +319,2 @@ impl Allocation<'_> {
@@ -647,23 +662,23 @@ index 7ff5d4bc5f..3ee53d1177 100644
 +            track_changes,
 +            track_change_authors,
 diff --git a/src/parser/tags.rs b/src/parser/tags.rs
-index ebebfa22b6..414d092fad 100644
+index 0b49294..ab008c6 100644
 --- a/src/parser/tags.rs
 +++ b/src/parser/tags.rs
 @@ -46,0 +47,2 @@ pub const HWPTAG_TRACK_CHANGE: u16 = HWPTAG_BEGIN + 80;
 +/// 변경 추적 작성자 (DocInfo의 순번이 TRACK_CHANGE 작성자의 1-based ID)
 +pub const HWPTAG_TRACK_CHANGE_AUTHOR: u16 = HWPTAG_BEGIN + 81;
 diff --git a/src/serializer/hwpx/context.rs b/src/serializer/hwpx/context.rs
-index 61b90e89fc..fbb4ea0446 100644
+index 17956d6..f070632 100644
 --- a/src/serializer/hwpx/context.rs
 +++ b/src/serializer/hwpx/context.rs
-@@ -188,0 +189,2 @@ pub struct SerializeContext {
+@@ -203,0 +204,2 @@ pub struct SerializeContext {
 +    /// why-hwp: last `Id` given to a change-tracking range (`hp:insertBegin` etc.).
 +    pub(crate) track_mark_id: u32,
-@@ -214,0 +217 @@ impl Default for SerializeContext {
+@@ -230,0 +233 @@ impl Default for SerializeContext {
 +            track_mark_id: 0,
 diff --git a/src/serializer/hwpx/header.rs b/src/serializer/hwpx/header.rs
-index 89d3efe7c0..da70169cf2 100644
+index 89d3efe..da70169 100644
 --- a/src/serializer/hwpx/header.rs
 +++ b/src/serializer/hwpx/header.rs
 @@ -134,0 +135 @@ where
@@ -802,7 +817,7 @@ index 89d3efe7c0..da70169cf2 100644
 +    }
 +
 diff --git a/src/serializer/hwpx/section.rs b/src/serializer/hwpx/section.rs
-index 22347f9f1b..bd081ac4d4 100644
+index 46a83b1..0e98cb9 100644
 --- a/src/serializer/hwpx/section.rs
 +++ b/src/serializer/hwpx/section.rs
 @@ -978,0 +979,12 @@ where
@@ -829,7 +844,7 @@ index 22347f9f1b..bd081ac4d4 100644
 +            column_break,
 +            u8::from(merged != 0),
 +            para_tc_id,
-@@ -1377,17 +1395 @@ impl InlineCursor<'_> {
+@@ -1460,17 +1478 @@ impl InlineCursor<'_> {
 -            match &m.color {
 -                Some(color) => storage
 -                    .push_str(
@@ -848,7 +863,7 @@ index 22347f9f1b..bd081ac4d4 100644
 -                    .map_err(xml_error)?,
 -            }
 +            push_inline_mark_with_storage(t_xml, m, storage)?;
-@@ -1455,17 +1457 @@ impl InlineCursor<'_> {
+@@ -1538,17 +1540 @@ impl InlineCursor<'_> {
 -            match &m.color {
 -                Some(color) => storage
 -                    .push_str(
@@ -867,19 +882,19 @@ index 22347f9f1b..bd081ac4d4 100644
 -                    .map_err(xml_error)?,
 -            }
 +            push_inline_mark_with_storage(t_xml, m, storage)?;
-@@ -1691,0 +1678,2 @@ struct RunSplitter {
+@@ -1774,0 +1761,2 @@ struct RunSplitter {
 +    /// why-hwp: `charTcId` of each run in `segs` (character shape change tracking).
 +    tc_ids: Vec<Option<u32>>,
-@@ -1721,0 +1710,6 @@ impl RunSplitter {
+@@ -1804,0 +1793,6 @@ impl RunSplitter {
 +        let tc_ids = storage
 +            .collect((0..segs.len()).map(|i| {
 +                let end = segs.get(i + 1).map_or(para.char_count, |seg| seg.0);
 +                para.char_shape_change_tc_id(segs[i].0, end)
 +            }))
 +            .map_err(xml_error)?;
-@@ -1727,0 +1722 @@ impl RunSplitter {
+@@ -1810,0 +1805 @@ impl RunSplitter {
 +            tc_ids,
-@@ -1799,0 +1795,14 @@ impl RunSplitter {
+@@ -1882,0 +1878,14 @@ impl RunSplitter {
 +        let open = match self.tc_ids[self.next - 1] {
 +            Some(tc_id) => xml_value(
 +                storage,
@@ -894,7 +909,7 @@ index 22347f9f1b..bd081ac4d4 100644
 +                format_args!(r#"<hp:run charPrIDRef="{}">"#, self.segs[self.next - 1].1),
 +            )?,
 +        };
-@@ -1801,7 +1810 @@ impl RunSplitter {
+@@ -1884,7 +1893 @@ impl RunSplitter {
 -            .push_str(
 -                &mut self.runs,
 -                &xml_value(
@@ -903,7 +918,7 @@ index 22347f9f1b..bd081ac4d4 100644
 -                )?,
 -            )
 +            .push_str(&mut self.runs, &open)
-@@ -2162,0 +2166,47 @@ where
+@@ -2245,0 +2249,47 @@ where
 +/// [#6956] 형광펜 표지 한 개를 낸다.
 +/// why-hwp: a change-tracking mark rides the same channel and is written here too.
 +fn push_inline_mark_with_storage<S: crate::storage::Storage>(
@@ -951,7 +966,7 @@ index 22347f9f1b..bd081ac4d4 100644
 +    storage.push_str(out, &xml).map_err(xml_error)
 +}
 +
-@@ -2232,17 +2282 @@ impl PositionedMarkpens<'_> {
+@@ -2315,17 +2365 @@ impl PositionedMarkpens<'_> {
 -            match &mark.color {
 -                Some(color) => storage
 -                    .push_str(
@@ -970,7 +985,7 @@ index 22347f9f1b..bd081ac4d4 100644
 -                    .map_err(xml_error)?,
 -            }
 +            push_inline_mark_with_storage(&mut splitter.content, mark, storage)?;
-@@ -2302,0 +2337,12 @@ where
+@@ -2388,0 +2423,12 @@ where
 +    // why-hwp: change-tracking marks travel with the highlighter marks.
 +    let track_marks = para.track_change_marks(&mut ctx.track_mark_id);
 +    let inline_marks: std::borrow::Cow<'_, [crate::model::paragraph::MarkpenMark]> =
@@ -983,13 +998,13 @@ index 22347f9f1b..bd081ac4d4 100644
 +            std::borrow::Cow::Owned(marks)
 +        };
 +
-@@ -2314 +2360 @@ where
+@@ -2400 +2446 @@ where
 -        && para.markpen_marks.is_empty()
 +        && inline_marks.is_empty()
-@@ -2434 +2480 @@ where
+@@ -2520 +2566 @@ where
 -        markpen_marks: &para.markpen_marks,
 +        markpen_marks: &inline_marks,
-@@ -2527,5 +2573 @@ where
+@@ -2613,5 +2659 @@ where
 -            .collect(
 -                para.markpen_marks
 -                    .iter()

@@ -1,0 +1,10 @@
+--- a/src/renderer/font_paths.rs
++++ b/src/renderer/font_paths.rs
+@@ -250,2 +250,2 @@
+-            let families = database.with_face_data(info.id, |bytes, index| {
+-                let face = ttf_parser::Face::parse(bytes, index).ok()?;
++            let families = database.with_name_table(info.id, |bytes| {
++                let table = ttf_parser::name::Table::parse(bytes)?;
+@@ -253 +253 @@
+-                for record in face.names() {
++                for record in table.names {

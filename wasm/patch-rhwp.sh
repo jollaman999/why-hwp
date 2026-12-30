@@ -3,20 +3,41 @@
 #
 # Usage: patch-rhwp.sh <rhwp-source-dir>
 #
-# Every step checks whether it is already applied, so running this twice on the
-# same tree gives the same result. A step that finds neither the original nor
-# the patched text fails, so an rhwp change that moves the code is caught here
-# instead of producing a silently different engine.
+# A finished run leaves a marker with the SHA-256 of this script and the
+# patches, so running this again on the same tree does nothing, and a tree
+# patched with other patches is refused. A step that finds neither the original
+# nor the patched text fails, so an rhwp change that moves the code is caught
+# here instead of producing a silently different engine.
 set -euo pipefail
 
 src=${1:?usage: patch-rhwp.sh <rhwp-source-dir>}
-patch_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches
+script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+patch_dir=$(dirname "$script")/patches
 cd "$src"
 
 fail() {
 	echo "patch-rhwp: $*" >&2
 	exit 1
 }
+
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum
+	else
+		shasum -a 256
+	fi | cut -d' ' -f1
+}
+
+# Later patches change lines the earlier ones wrote, so a patched tree cannot
+# be recognised patch by patch. The marker tells.
+marker=.why-hwp-patched
+stamp=$(export LC_ALL=C; cat "$script" "$patch_dir"/*.patch | sha256)
+if [ -f "$marker" ]; then
+	[ "$(cat "$marker")" = "$stamp" ] ||
+		fail "$src was patched with other patches; start from a clean rhwp tree"
+	echo "patch-rhwp: already patched"
+	exit 0
+fi
 
 # contains <file> <text>: whether the file holds the exact (possibly multi-line) text.
 contains() {
@@ -191,8 +212,8 @@ EOF
 fi
 
 # 5. Apply wasm/patches/*.patch in name order. They are zero-context diffs
-#    against the tree the steps above produce. A patch that reverses cleanly is
-#    already applied; one that neither applies nor reverses fails the build.
+#    against the tree the steps above produce. One that does not apply fails
+#    the build.
 #    git apply takes paths from the enclosing repository's top, so stop it from
 #    looking above the source tree (wasm/rhwp-src sits inside this repository).
 #    The order is byte order: a glob sorts by locale, and en_US puts
@@ -204,9 +225,7 @@ while IFS= read -r p; do
 done < <(printf '%s\n' "$patch_dir"/*.patch | LC_ALL=C sort)
 for p in "${patches[@]}"; do
 	[ -e "$p" ] || continue
-	if git apply --unidiff-zero --reverse --check "$p" 2>/dev/null; then
-		continue
-	fi
-	git apply --unidiff-zero --check "$p" || fail "$p: does not apply and is not applied"
+	git apply --unidiff-zero --check "$p" || fail "$p: does not apply"
 	git apply --unidiff-zero "$p"
 done
+echo "$stamp" >"$marker"

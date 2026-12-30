@@ -17,8 +17,9 @@ This directory holds what is needed to rebuild that file.
 | `patches/` | Diffs against rhwp: layout fixes found by comparing with Hancom Office 2024, and change tracking and memos between HWP and HWPX |
 | `vendor/fontdb/` | fontdb 0.23.0 with one change for WASI (below), used in place of the crates.io copy |
 | `build.sh` | Fetches rhwp, patches it, builds, writes `engine.wasm.gz` and its SHA-256 |
-| `Cargo.lock` | Exact crate versions (taken from rhwp's own lock file) |
+| `Cargo.lock` | Exact crate versions (rhwp's own lock file, then `cargo update`) |
 | `list-crates.py` | Writes `LICENSES/CRATES.md` |
+| `font-sums.py` | Writes `internal/engine/fontsums.txt`, the SHA-256 of the fonts the host may download |
 | `LICENSES/` | License texts (rhwp, resvg, tiny-skia, IJG, Latin Modern Math) and the list of linked crates |
 
 ## Commands
@@ -41,12 +42,15 @@ Exit codes: 0 success, 1 failure (one line on stderr), 2 usage.
 | `convert --to hwp\|hwpx\|pdf\|txt --in <file> --out <file>` | Converts. PDF fonts come from `/fonts` and the `RHWP_FONT_PATH` folders |
 | `font-plan --in <file>` | Prints the fonts the document needs that neither `/fonts` nor the `RHWP_FONT_PATH` folders have, plus the PDF fallback font below when it is needed: `[{"url":..., "sha256":... or null}]` |
 | `font-install --url <url> --file <file>` | Checks a downloaded font against rhwp's font ledger (or the Tinos files below) and stores it in `/fonts` |
+| `inspect --in <file>` | Prints `{"notes":[...],"personal":[...],"hidden":[...],"instructions":[...]}`: the headers, footers, notes, captions and hidden comments, and what rhwp's `scan_pii` (values masked), `detect_hidden_text` and `scan_injection` find. Every item has `section` and `para`, the top-level paragraph that holds it. Needs `/in` only |
 | `pagemap --in <file>` | Prints what each page holds, laid out as for `render`: `{"pages":[{"page":1,"section":0,"items":[...]}]}`. An item is a body paragraph (`{"kind":"para","para":n}`, with `"partial":true` when only some of its lines are on the page), a table (`"kind":"table"` with `para`, `control`, rows `row_start` to `row_end` (excluded), the `header_rows` repeated above them and the `cells` cut on the page with the cell paragraphs `para_first` to `para_last` shown there, or `"empty":true` with both 0 when none of the cell's lines is on the page) or another object (`{"kind":"other","para":n}`). Needs the same mounts as `convert` to PDF |
 | `svg2png --in <svg> --out <png> --width <px> --height <px> [--font <file> ...]` | Draws the SVG on white at that size, with only the given fonts |
 | `version` | `why-hwp-engine <version> rhwp <commit> resvg <version>` |
 
 rhwp downloads fonts from a fixed list of public URLs (its font ledger), but its
-HTTP client cannot run inside WebAssembly. So the host does the download:
+HTTP client cannot run inside WebAssembly. Since rhwp v0.9.3 the client is a
+feature of its own (`native-webfont-download`), and the engine is built without
+it. So the host does the download:
 `font-plan` lists the URLs, the host fetches them into `/dl`, and `font-install`
 verifies and caches each one. Some fonts are only asked for once another one is
 present, so the host repeats plan and install until the plan comes back empty.
@@ -63,7 +67,7 @@ has.
 
 ## What the patch changes in rhwp
 
-rhwp is pinned to commit `c5208776a4d6c53eb228ad240a5253f79934eb19` (v0.9.2).
+rhwp is pinned to commit `d29161a12171a8dab4982089752b25414fd2bd4f` (v0.9.3).
 `patch-rhwp.sh` changes it in five ways:
 
 1. rhwp writes `target_arch = "wasm32"` to mean its browser build and switches
@@ -80,12 +84,13 @@ rhwp is pinned to commit `c5208776a4d6c53eb228ad240a5253f79934eb19` (v0.9.2).
    order (below).
 
 The first four are a script rather than a diff because the first one rewrites
-377 lines in 54 files: a pattern says what was done in one line and still
-applies when rhwp moves those lines. Each step checks whether it is already
-applied and fails if it finds neither the old nor the new text, so running the
-script twice gives the same tree and an rhwp change cannot slip past it. Step 5
-does the same with `git apply --reverse --check`: a patch that reverses cleanly
-is skipped, and one that neither applies nor reverses stops the build.
+445 lines in 66 files: a pattern says what was done in one line and still
+applies when rhwp moves those lines. A step that finds neither the old nor the
+new text fails, and so does step 5 when a patch does not apply, so an rhwp
+change cannot slip past the script. When it is done it writes the SHA-256 of
+itself and the patches to `.why-hwp-patched` in the rhwp tree. Running it again
+on that tree does nothing, and a tree patched with another version of the
+script or the patches is refused.
 
 ## Layout patches
 
@@ -114,7 +119,7 @@ With both, 12 of 18 test documents pass.
 
 | Change | Before |
 |--------|--------|
-| Converting an HWP5 document to HWPX writes its print settings (`DOC_DATA`: print method such as 2-up, zoom, crop marks) to `settings.xml` as `PrintInfo`, the way Hancom Office saves them. The 40-page test document set to print two pages per sheet prints on 20 pages, as its HWP original does | Only crop marks were carried over, so Hancom Office printed the HWPX one page per sheet |
+| Converting an HWP5 document to HWPX writes its print settings (`DOC_DATA`: print method such as 2-up, zoom, crop marks) to `settings.xml` as `PrintInfo`, the way Hancom Office saves them (rhwp does this itself since v0.9.3, commit 1c95ffb43; only the tests are kept). The 40-page test document set to print two pages per sheet prints on 20 pages, as its HWP original does | Only crop marks were carried over, so Hancom Office printed the HWPX one page per sheet |
 | A paragraph-anchored table whose host paragraph holds only spaces sits at the top of the paragraph when the stored line positions show the space line was pushed below the table (the gap before the line equals the table's offset, outer margins and height) | The space line was placed first and the table drawn one line lower |
 | Bold HCI Poppy `·` (U+00B7) advances 384/1000 em, like the regular face | It was measured with the substitute font's width, pulling the next character about 2.8 pt left |
 | A space inside a Latin run of a stored line advances with the Hangul em and width ratio, as one after a Latin run already did | The space kept the Latin em and ratio |
@@ -237,18 +242,14 @@ the changes by source file. To change one, apply it to a tree that
 `patch-rhwp.sh` produced up to that patch, edit, and write a new diff with
 `git diff -U0`.
 
-A later patch does not change the lines an earlier patch added, and does not
-insert in the middle of them; it inserts next to them. `patch-rhwp.sh` tells
-that a patch is already applied by checking that it reverses cleanly. When a
-later patch has changed or split the lines of an earlier one, the earlier one
-no longer reverses, so running `patch-rhwp.sh` on the same tree again takes it
-for not applied and fails.
-The first build from a fresh tree still succeeds, so this shows only when the
-same tree is built again, as `<patch>: does not apply and is not applied`.
+A later patch may change lines an earlier patch wrote, so a patched tree cannot
+be recognised patch by patch; `.why-hwp-patched` tells instead. After editing a
+patch, delete `wasm/rhwp-src` before building: the old tree is refused with
+`was patched with other patches; start from a clean rhwp tree`.
 
 ## Change-tracking patches
 
-rhwp v0.9.2 reads the change-tracking range tags in an HWP body but keeps the
+rhwp v0.9.3 reads the change-tracking range tags in an HWP body but keeps the
 DocInfo records that describe them as raw bytes, writes no change tracking to
 HWPX and ignores the change marks of HWPX. rhwp left change tracking out of its
 1.0.0 scope (edwardkim/rhwp#8022), so why-hwp carries four patches, applied
@@ -595,8 +596,8 @@ in it whole to learn each face's names and style, and one PDF export loads
 the host font folders four times (once in `font-plan`, three times in
 `convert`), so a 475 MB Linux font folder meant about 2 GB of reads per PDF.
 
-`vendor/fontdb` is fontdb 0.23.0 from crates.io (MIT, `LICENSE` kept) with two
-changes in `src/lib.rs`, both under WASI only; other targets work as before:
+`vendor/fontdb` is fontdb 0.23.0 from crates.io (MIT, `LICENSE` kept) with three
+changes in `src/lib.rs`, used under WASI only; other targets work as before:
 
 1. `Source::File` data is read once per file and kept for the rest of the
    process.
@@ -607,6 +608,12 @@ changes in `src/lib.rs`, both under WASI only; other targets work as before:
    first 16 KB is read whole as before. The faces are the same as from the
    whole file; a unit test checks this for a font, a collection, a table
    running past the end of the file and files that are not fonts.
+3. `with_name_table`, new, gives the `name` table of a face without reading
+   the rest of its file.
+   `patches/rhwp-zzz-fontaliases.patch` has rhwp use it to learn the other
+   family names of every installed font. rhwp read each font file whole for
+   that and, by change 1, kept it: with 505 MB of fonts installed, a one-page
+   PDF took 424-486 MB of memory instead of 2640-2694 MB.
 
 `Cargo.toml` swaps it in with `[patch.crates-io]`, so usvg, resvg and
 rhwp's vendored svg2pdf all use it. For the second change, the functions that
@@ -624,7 +631,7 @@ To see the change, compare it with the registry copy:
 diff -r ~/.cargo/registry/src/index.crates.io-*/fontdb-0.23.0/src vendor/fontdb/src
 ```
 
-Both changes have unit tests that run natively (the test build turns them on
+The changes have unit tests that run natively (the test build turns them on
 for every target):
 
 ```sh
@@ -634,15 +641,10 @@ cargo test -p fontdb --lib
 
 ## Rebuilding
 
-Needs Rust 1.93.1 or newer with the `wasm32-wasip1` target, clang, git, perl
-and gzip. The committed `engine.wasm.gz` was built with rustc 1.100.0
-(0ef1bc386) and clang 21.1.8; with these two, separate clean builds of the same
-source give the same bytes. With another clang, which compiles the C code of
-`ring`, the module may differ from the committed one: an earlier engine built
-on another computer with clang 22.1.8 did not match its rebuild here, although
-rustc was the same. clang is the C compiler: the `ring` crate compiles C for
-`wasm32-wasip1`, and the usual system gcc cannot target WebAssembly. Set
-`CC_wasm32_wasip1` to use another clang.
+Needs Rust 1.93.1 or newer with the `wasm32-wasip1` target, git, perl and gzip.
+The committed `engine.wasm.gz` was built with rustc 1.101.0 (4fe83d837). No C
+compiler is needed for `wasm32-wasip1` any more: the only crate that compiled C
+was `ring`, which came with rhwp's HTTP client and is no longer linked.
 
 ```sh
 rustup target add wasm32-wasip1
@@ -660,7 +662,8 @@ gzip runs with `-n`, so the same `.wasm` always gives the same `.gz`.
 
 To move to a newer rhwp, change `RHWP_COMMIT` in `build.sh`, delete
 `wasm/rhwp-src`, and copy rhwp's `Cargo.lock` over `wasm/Cargo.lock` before
-building once without `--locked`. Then regenerate the crate list:
+building once without `--locked`; run `cargo update` in `wasm/` for the current
+crate versions. Then regenerate the crate list:
 
 ```sh
 cd wasm
