@@ -22,8 +22,9 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: why-hwp info [-format plain|json] [-view accepted|original|markup] <file.hwpx|file.hwp|file.docx>")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "Shows sections, paragraphs, tables, owner marks such as (A) or (A/B),")
-		fmt.Fprintln(stderr, "memos, tracked changes, styles and pictures. Owner marks are counted in")
-		fmt.Fprintln(stderr, "the text of -view (see why-hwp text -h); .hwp files have views too.")
+		fmt.Fprintln(stderr, "memos with their author and date, tracked changes by author, styles and")
+		fmt.Fprintln(stderr, "pictures. Owner marks are counted in the text of -view (see why-hwp text")
+		fmt.Fprintln(stderr, "-h); .hwp files have views too.")
 		fmt.Fprintln(stderr)
 		fs.PrintDefaults()
 	}
@@ -54,7 +55,7 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "memos          %d\n", len(s.Memos))
 	for _, m := range s.Memos {
-		fmt.Fprintf(stdout, "  %s\t%s\n", m.Loc, oneLine(m.Text))
+		fmt.Fprintf(stdout, "  %s\t%s%s\n", m.Loc, oneLine(m.Text), origin(m.Author, m.Date))
 	}
 	fmt.Fprintf(stdout, "track changes  %d\n", s.TrackChanges)
 	if s.TrackChanges > 0 {
@@ -63,6 +64,17 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "  view\tnone: %s tracked insertions and deletions are not told apart\n", s.Format)
 		}
+	}
+	for _, a := range s.ChangeAuthors {
+		dates := a.First
+		if a.Last != a.First {
+			dates += " to " + a.Last
+		}
+		name := a.Author
+		if name == "" {
+			name = "(no name)"
+		}
+		fmt.Fprintf(stdout, "  author\t%s\t%d inserted, %d deleted%s\n", oneLine(name), a.Insertions, a.Deletions, origin("", dates))
 	}
 	if s.Format == "hwpx" || s.Format == "hwp" {
 		fmt.Fprintf(stdout, "para shapes    %d\n", s.ParaShapes)
@@ -87,6 +99,19 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// origin is the end of an info line that says who and when: a tab and the
+// two values that are known.
+func origin(author, date string) string {
+	s := oneLine(author)
+	if s != "" && date != "" {
+		s += ", "
+	}
+	if s += oneLine(date); s == "" {
+		return ""
+	}
+	return "\t" + s
+}
+
 // nonNil makes empty lists encode as [] rather than null.
 func nonNil(s model.Summary) model.Summary {
 	if s.Tables == nil {
@@ -106,6 +131,9 @@ func nonNil(s model.Summary) model.Summary {
 	}
 	if s.OwnerMarks == nil {
 		s.OwnerMarks = []model.OwnerMark{}
+	}
+	if s.ChangeAuthors == nil {
+		s.ChangeAuthors = []model.ChangeAuthor{}
 	}
 	return s
 }

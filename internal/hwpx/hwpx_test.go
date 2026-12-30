@@ -58,7 +58,7 @@ func TestSampleSummary(t *testing.T) {
 	if want := []model.Table{{Loc: "s0/p4/t0", Rows: 3, Cols: 3}}; !reflect.DeepEqual(s.Tables, want) {
 		t.Errorf("tables = %+v", s.Tables)
 	}
-	if want := []model.Memo{{Loc: "s0/p7", Text: "가짜 메모: 표현을 다듬을 것", End: model.MemoEndFound}}; !reflect.DeepEqual(s.Memos, want) {
+	if want := []model.Memo{{Loc: "s0/p7", Text: "가짜 메모: 표현을 다듬을 것", Author: "why-hwp", Date: "2026-11-11T04:56:45Z", End: model.MemoEndFound}}; !reflect.DeepEqual(s.Memos, want) {
 		t.Errorf("memos = %+v", s.Memos)
 	}
 	if s.TrackChanges != 0 || s.ParaShapes != 20 || s.CharShapes != 7 {
@@ -253,6 +253,51 @@ func TestChangeMarks(t *testing.T) {
 	}
 	if _, err := ChangeMarks(strings.NewReader(`<hs:sec `+ns+`><hp:p><hp:t>가</hp:`), nil); err == nil {
 		t.Error("truncated section: no error")
+	}
+}
+
+// Changes are grouped by the authors of the header entries their markers
+// point to; an entry no marker uses is not counted.
+func TestChangeAuthors(t *testing.T) {
+	mark := func(kind, id, tc string) string {
+		return `<hp:` + kind + `Begin Id="` + id + `" TcId="` + tc + `"/>글<hp:` + kind + `End Id="` + id + `" TcId="` + tc + `" paraend="0"/>`
+	}
+	doc, err := Parse(buildHWPX(t, map[string]string{
+		"Contents/header.xml": `<hh:head ` + ns + `><hh:refList><hh:trackChanges itemCnt="4">` +
+			`<hh:trackChange type="Insert" date="2026-01-02T03:04:05Z" authorID="2" hide="0" id="1"/>` +
+			`<hh:trackChange type="Delete" date="2026-01-01T00:00:00Z" authorID="2" hide="0" id="2"/>` +
+			`<hh:trackChange type="Insert" date="2020-01-01T00:00:00Z" authorID="2" hide="0" id="3"/>` +
+			`<hh:trackChange type="Insert" authorID="1" hide="0" id="4"/>` +
+			`</hh:trackChanges><hh:trackChangeAuthors itemCnt="2"><hh:trackChangeAuthor name="가" mark="1" id="1"/>` +
+			`<hh:trackChangeAuthor name="나&amp;다" mark="1" id="2"/></hh:trackChangeAuthors></hh:refList></hh:head>`,
+		"Contents/section0.xml": `<hs:sec ` + ns + `>` + p(ht(mark("insert", "1", "1")+mark("delete", "2", "2")+mark("insert", "3", "4")+mark("insert", "4", "9")+mark("insert", "5", "1"))) + `</hs:sec>`,
+	}, []string{"Contents/header.xml", "Contents/section0.xml"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.ChangeAuthor{
+		{Author: "나&다", Insertions: 2, Deletions: 1, First: "2026-01-01T00:00:00Z", Last: "2026-01-02T03:04:05Z"},
+		{Author: "가", Insertions: 1},
+		{Author: "", Insertions: 1},
+	}
+	if doc.Summary.TrackChanges != 5 || !reflect.DeepEqual(doc.Summary.ChangeAuthors, want) {
+		t.Errorf("%d changes, authors %+v\nwant %+v", doc.Summary.TrackChanges, doc.Summary.ChangeAuthors, want)
+	}
+}
+
+func TestMemoOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		params       map[string]string
+		author, date string
+	}{
+		{map[string]string{"Command": `MEMO/65535/1/221092112/31289753/a/b/\;;`, "CreateDateTime": "2026-11-11T13:56:45Z"}, "a/b", "2026-11-11T04:56:45Z"},
+		{map[string]string{"Command": `MEMO/65535/1/0/0//\;;`, "Author": "가", "CreateDateTime": "2026-11-11T13:56:45Z"}, "가", "2026-11-11T13:56:45"},
+		{map[string]string{"Command": "MEMO/1"}, "", ""},
+		{nil, "", ""},
+	} {
+		if author, date := memoOrigin(tc.params); author != tc.author || date != tc.date {
+			t.Errorf("memoOrigin(%v) = %q, %q; want %q, %q", tc.params, author, date, tc.author, tc.date)
+		}
 	}
 }
 

@@ -97,7 +97,7 @@ func sampleParts() map[string]string {
 		"word/styles.xml": `<w:styles ` + docNS + `>` +
 			`<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>` +
 			`<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style></w:styles>`,
-		"word/comments.xml": `<w:comments ` + docNS + `><w:comment w:id="0" w:author="x">` +
+		"word/comments.xml": `<w:comments ` + docNS + `><w:comment w:id="0" w:author="x" w:date="2026-01-02T03:04:05Z">` +
 			para(run("가짜 의견")) + `</w:comment></w:comments>`,
 		"word/media/image1.png": "png!",
 	}
@@ -166,10 +166,13 @@ func TestSummary(t *testing.T) {
 		{Loc: "s0/p5/t0", Rows: 2, Cols: 3},
 		{Loc: "s0/p5/t0/r1/c2/p1/t0", Rows: 1, Cols: 1},
 	}
+	if want := []model.ChangeAuthor{{Author: "x", Insertions: 1, Deletions: 1}}; !reflect.DeepEqual(s.ChangeAuthors, want) {
+		t.Errorf("change authors = %+v", s.ChangeAuthors)
+	}
 	if !reflect.DeepEqual(s.Tables, wantTables) {
 		t.Errorf("tables = %+v", s.Tables)
 	}
-	if want := []model.Memo{{Loc: "s0/p6", Text: "가짜 의견"}}; !reflect.DeepEqual(s.Memos, want) {
+	if want := []model.Memo{{Loc: "s0/p6", Text: "가짜 의견", Author: "x", Date: "2026-01-02T03:04:05Z"}}; !reflect.DeepEqual(s.Memos, want) {
 		t.Errorf("memos = %+v", s.Memos)
 	}
 	if want := []model.Picture{{Loc: "s0/p1", Ref: "rId5"}}; !reflect.DeepEqual(s.Pictures, want) {

@@ -282,7 +282,7 @@ func TestMemoEndDeleted(t *testing.T) {
 		return end.ReplaceAllString(s, `<hp:t><hp:deleteBegin Id="90" TcId="90"/></hp:t>$0<hp:t><hp:deleteEnd Id="90" TcId="90" paraend="0"/></hp:t>`)
 	})
 	cur := mustLoad(t, edited)
-	if want := []model.Memo{{Loc: "s0/p7", Text: "", End: model.MemoEndFound}}; !reflect.DeepEqual(cur.Summary.Memos, want) {
+	if want := []model.Memo{{Loc: "s0/p7", Text: "", Author: "why-hwp", Date: "2026-11-11T04:56:45Z", End: model.MemoEndFound}}; !reflect.DeepEqual(cur.Summary.Memos, want) {
 		t.Fatalf("memos = %+v", cur.Summary.Memos)
 	}
 	want := Finding{What: "memo", Loc: "s0/p7", Orig: "가짜 메모: 표현을 다듬을 것", Severity: Violation}

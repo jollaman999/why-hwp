@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
 
 	"github.com/jollaman999/why-hwp/internal/hwpx"
 	"github.com/jollaman999/why-hwp/internal/limits"
@@ -50,6 +52,7 @@ func TestSampleMatchesHWPX(t *testing.T) {
 		{"memos", g.Memos, w.Memos},
 		{"owner marks", g.OwnerMarks, w.OwnerMarks},
 		{"track changes", g.TrackChanges, w.TrackChanges},
+		{"change authors", g.ChangeAuthors, w.ChangeAuthors},
 		{"para shapes", g.ParaShapes, w.ParaShapes},
 		{"char shapes", g.CharShapes, w.CharShapes},
 		{"styles", g.Styles, w.Styles},
@@ -416,7 +419,7 @@ func TestChangeMarks(t *testing.T) {
 		{[][3]uint32{{rangeDelete, 4, 5}}, 1},
 		{nil, 0},
 	} {
-		if n := changeMarks([]*node{trackedPara(units("ABCD"), tc.tags)}); n != tc.want {
+		if n := countMarks([]*node{trackedPara(units("ABCD"), tc.tags)}); n != tc.want {
 			t.Errorf("changeMarks(%v) = %d, want %d", tc.tags, n, tc.want)
 		}
 	}
@@ -424,11 +427,60 @@ func TestChangeMarks(t *testing.T) {
 		trackedPara(units("ABCD"), [][3]uint32{{rangeDelete, 2, 5}, {rangeInsert, 0, 2}}),
 		trackedPara(append([]uint16{11, 0, 0, 0, 0, 0, 0, 11}, units("")...), [][3]uint32{{rangeDelete, 0, 9}}, cell),
 	}
-	if n := changeMarks(all); n != 4 {
+	if n := countMarks(all); n != 4 {
 		t.Errorf("changeMarks of a section = %d, want 4", n)
 	}
-	if n := changeMarks(nil); n != 0 {
+	if n := countMarks(nil); n != 0 {
 		t.Errorf("changeMarks(nil) = %d, want 0", n)
+	}
+}
+
+func countMarks(nodes []*node) int {
+	n := 0
+	changeMarks(nodes, func(trackRange) { n++ })
+	return n
+}
+
+// A change's author and date come from the records its range tag points to.
+// The date is local time.
+func TestChangeOrigin(t *testing.T) {
+	old := time.Local
+	time.Local = time.FixedZone("", 9*3600)
+	defer func() { time.Local = old }()
+
+	var got []uint32
+	changeMarks([]*node{trackedPara(units("ABCD"), [][3]uint32{{rangeDelete, 2, 5}})}, func(r trackRange) { got = append(got, r.id) })
+	if !reflect.DeepEqual(got, []uint32{1}) {
+		t.Errorf("record ids = %v, want [1]", got)
+	}
+
+	change := func(author uint16, date ...uint16) []byte {
+		b := binary.LittleEndian.AppendUint32(nil, rangeInsert)
+		for _, v := range append(date, author) {
+			b = binary.LittleEndian.AppendUint16(b, v)
+		}
+		return append(b, make([]byte, 10)...)
+	}
+	name := binary.LittleEndian.AppendUint32(nil, 2)
+	for _, u := range utf16.Encode([]rune("가b")) {
+		name = binary.LittleEndian.AppendUint16(name, u)
+	}
+	var sum model.Summary
+	recs, err := readDocInfo([]record{
+		{tag: tagTrackChange, data: change(1, 2017, 3, 22, 15, 11)},
+		{tag: tagTrackChange, data: change(2, 2026, 2, 30, 1, 1)},
+		{tag: tagTrackChange, data: change(1)[:8]},
+		{tag: tagTrackChange, data: change(3, 0, 0, 0, 0, 0)},
+		{tag: tagTrackAuthor, data: append(name, make([]byte, 8)...)},
+		{tag: tagTrackAuthor, data: []byte{9, 0, 0, 0, 'x', 0}},
+	}, nil, false, &sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range [][2]string{{"", ""}, {"가b", "2017-03-22T06:11:00Z"}, {"", ""}, {"", ""}, {"", ""}, {"", ""}} {
+		if author, date := recs.origin(uint32(id)); author != want[0] || date != want[1] {
+			t.Errorf("change %d: %q %q, want %q", id, author, date, want)
+		}
 	}
 }
 
@@ -457,7 +509,7 @@ func TestSectionStream(t *testing.T) {
 
 // The change at a position is the union of the ranges over it.
 func TestChangesAt(t *testing.T) {
-	ranges := []trackRange{{5, 9, model.Inserted}, {2, 6, model.Deleted}, {7, 7, model.Deleted}, {8, 12, model.Inserted}, {20, 21, model.Deleted}}
+	ranges := []trackRange{{5, 9, model.Inserted, 0}, {2, 6, model.Deleted, 0}, {7, 7, model.Deleted, 0}, {8, 12, model.Inserted, 0}, {20, 21, model.Deleted, 0}}
 	cs := changes{ranges: ranges, steps: changeSteps(ranges)}
 	for i := range 25 {
 		var want model.Change

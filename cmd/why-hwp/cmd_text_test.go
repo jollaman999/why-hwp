@@ -148,7 +148,7 @@ func TestInfoHWP(t *testing.T) {
 		"format         hwp\n",
 		"tables         1\n  s0/p4/t0\t3x3\n",
 		"  (A/B)\t1\ts0/p4/t0/r2/c2\n",
-		"memos          1\n  s0/p7\t가짜 메모: 표현을 다듬을 것\n",
+		"memos          1\n  s0/p7\t가짜 메모: 표현을 다듬을 것\twhy-hwp, 2026-11-11T04:56:45Z\n",
 		"track changes  0\n",
 		"para shapes    20\n",
 		"styles         23\n",
@@ -220,7 +220,7 @@ func TestTextViewsOfApply(t *testing.T) {
 	tracked, plain := filepath.Join(dir, "t.hwpx"), filepath.Join(dir, "n.hwpx")
 	spec := "../../testdata/apply/spec.json"
 	for _, args := range [][]string{
-		{"apply", "-spec", spec, "-o", tracked, "-author", "Tester", sampleHWPX},
+		{"apply", "-spec", spec, "-o", tracked, "-author", "Tester", "-date", "2026-01-02T03:04:05Z", sampleHWPX},
 		{"apply", "-spec", spec, "-o", plain, "-no-track", sampleHWPX},
 	} {
 		var out, errOut bytes.Buffer
@@ -245,7 +245,7 @@ func TestTextViewsOfApply(t *testing.T) {
 	if code := run([]string{"info", tracked}, &out, &errOut); code != 0 {
 		t.Fatalf("info: exit code = %d (stderr %q)", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "track changes  13\n  view\taccepted\n") || strings.Contains(out.String(), "(A)\t") {
+	if !strings.Contains(out.String(), "track changes  13\n  view\taccepted\n  author\tTester\t9 inserted, 4 deleted\t2026-01-02T03:04:05Z\n") || strings.Contains(out.String(), "(A)\t") {
 		t.Errorf("info:\n%s", out.String())
 	}
 }

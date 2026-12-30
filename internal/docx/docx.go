@@ -64,6 +64,7 @@ func Parse(zr *zip.Reader) (*model.Document, error) {
 	if err := w.readBody(f); err != nil {
 		return nil, fmt.Errorf("%s: %w", main, err)
 	}
+	sum.ChangeAuthors = w.changes.Authors
 
 	if f := files[path.Join(path.Dir(main), "styles.xml")]; f != nil {
 		if err := readStyles(f, sum); err != nil {
@@ -185,6 +186,7 @@ type walker struct {
 	dec        *xmldepth.Decoder
 	doc        *model.Document
 	commentLoc map[string]string // comment id -> loc of its anchor
+	changes    model.ChangeTally // the changes Summary.TrackChanges counts, by author
 	box        *model.Spans      // text-box text of the current body or cell paragraph
 
 	ins, del int          // open w:ins (w:moveTo) and w:del (w:moveFrom) elements
@@ -205,6 +207,7 @@ func (w *walker) next() (xml.Token, error) {
 		switch se.Name.Local {
 		case "ins", "del":
 			w.doc.Summary.TrackChanges++
+			w.changes.Add(attr(se, "author"), attr(se, "date"), se.Name.Local == "del")
 		case "sectPr":
 			w.doc.Summary.Sections++
 		}
@@ -629,7 +632,12 @@ func (w *walker) readComments(f *zip.File) error {
 		if err := cw.content(&sp, ""); err != nil {
 			return err
 		}
-		w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: w.commentLoc[attr(se, "id")], Text: sp.Text(model.ViewAccepted)})
+		w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{
+			Loc:    w.commentLoc[attr(se, "id")],
+			Text:   sp.Text(model.ViewAccepted),
+			Author: attr(se, "author"),
+			Date:   attr(se, "date"),
+		})
 	}
 }
 

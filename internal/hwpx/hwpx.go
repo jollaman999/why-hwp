@@ -55,12 +55,14 @@ func Parse(zr *zip.Reader) (*model.Document, error) {
 	sum.Sections = len(pkg.sections)
 	sum.BinData = pkg.binData
 
+	var recs changeRecords
 	if f := files["Contents/header.xml"]; f != nil {
-		if err := readHeader(f, sum); err != nil {
+		if recs, err = readHeader(f, sum); err != nil {
 			return nil, fmt.Errorf("Contents/header.xml: %w", err)
 		}
 	}
 
+	var tally model.ChangeTally
 	for i, name := range pkg.sections {
 		f := files[name]
 		if f == nil {
@@ -69,12 +71,16 @@ func Parse(zr *zip.Reader) (*model.Document, error) {
 		if err := readSection(f, i, doc); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		n, err := changeMarks(f)
+		err := changeMarks(f, func(deleted bool, tc string) {
+			sum.TrackChanges++
+			c := recs.changes[tc]
+			tally.Add(recs.authors[c.authorID], c.date, deleted)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		sum.TrackChanges += n
 	}
+	sum.ChangeAuthors = tally.Authors
 	for _, b := range doc.Blocks {
 		if b.Kind == model.KindPara {
 			sum.Paragraphs++
@@ -212,25 +218,40 @@ func sectionNum(name string) int {
 	return n
 }
 
-func readHeader(f *zip.File, sum *model.Summary) error {
+// changeRecords are the change-tracking lists of header.xml. Unused entries
+// of earlier edits stay in them, so they are looked up by the markers in the
+// text and never counted.
+type changeRecords struct {
+	changes map[string]changeRecord // hh:trackChange by id
+	authors map[string]string       // hh:trackChangeAuthor names by id
+}
+
+type changeRecord struct{ date, authorID string }
+
+func readHeader(f *zip.File, sum *model.Summary) (changeRecords, error) {
+	recs := changeRecords{map[string]changeRecord{}, map[string]string{}}
 	dec, closer, err := openXML(f)
 	if err != nil {
-		return err
+		return recs, err
 	}
 	defer closer.Close()
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
-			return nil
+			return recs, nil
 		}
 		if err != nil {
-			return err
+			return recs, err
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
 			continue
 		}
 		switch se.Name.Local {
+		case "trackChange":
+			recs.changes[attr(se, "id")] = changeRecord{attr(se, "date"), attr(se, "authorID")}
+		case "trackChangeAuthor":
+			recs.authors[attr(se, "id")] = attr(se, "name")
 		case "paraPr":
 			sum.ParaShapes++
 		case "charPr":
@@ -246,15 +267,15 @@ func readHeader(f *zip.File, sum *model.Summary) error {
 	}
 }
 
-// changeMarks counts the tracked insertions and deletions of one section
-// as ChangeMarks does.
-func changeMarks(f *zip.File) (int, error) {
+// changeMarks calls each for the tracked insertions and deletions of one
+// section that ChangeMarks counts.
+func changeMarks(f *zip.File, each func(deleted bool, tc string)) error {
 	rc, err := limits.Open(f)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer rc.Close()
-	return ChangeMarks(rc, nil)
+	return eachChangeMark(rc, each)
 }
 
 // ChangeMarks counts the tracked insertions and deletions in the section
@@ -265,6 +286,18 @@ func changeMarks(f *zip.File) (int, error) {
 // entries of the header the markers point to. When tc is not nil, only the
 // markers whose TcId is in tc are counted.
 func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
+	n := 0
+	err := eachChangeMark(r, func(_ bool, id string) {
+		if tc == nil || tc[id] {
+			n++
+		}
+	})
+	return n, err
+}
+
+// eachChangeMark calls each for every range ChangeMarks counts, with whether
+// it is a deletion and its TcId.
+func eachChangeMark(r io.Reader, each func(deleted bool, tc string)) error {
 	dec := xml.NewDecoder(r)
 	type mark struct{ kind, id string }
 	// Open ranges by the number of the last thing seen before them. One covers
@@ -272,22 +305,18 @@ func ChangeMarks(r io.Reader, tc map[string]bool) (int, error) {
 	open := map[mark]int{}
 	things := 0
 	tcOf := map[mark]string{}
-	n, inText := 0, 0
-	count := func(m mark) {
-		if tc == nil || tc[tcOf[m]] {
-			n++
-		}
-	}
+	inText := 0
+	count := func(m mark) { each(m.kind == "delete", tcOf[m]) }
 	for {
 		tok, err := dec.RawToken()
 		if err == io.EOF {
 			for m := range open {
 				count(m)
 			}
-			return n, nil
+			return nil
 		}
 		if err != nil {
-			return 0, err
+			return err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -413,6 +442,8 @@ type walker struct {
 	ins, del int          // open insertion and deletion ranges
 	brk      model.Change // changes that took the current paragraph's break
 	cover    model.Change // changes that cover all content seen in the current paragraph
+
+	params map[string]string // where flatten puts the field's hp:stringParam values; nil when not wanted
 }
 
 // paraText is the text of one hp:p.
@@ -517,13 +548,17 @@ func (w *walker) para(loc string) (paraText, error) {
 			case "fieldBegin":
 				if attr(t, "type") == "MEMO" {
 					cover := w.cover
+					w.params = map[string]string{}
 					text, err := w.flatten()
+					params := w.params
+					w.params = nil
 					w.cover = cover
 					if err != nil {
 						return paraText{}, err
 					}
+					author, date := memoOrigin(params)
 					w.memos[attr(t, "id")] = len(w.doc.Summary.Memos)
-					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text(model.ViewAccepted), End: model.MemoEndMissing})
+					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
 					continue
 				}
 			case "fieldEnd":
@@ -614,6 +649,44 @@ func (w *walker) text(sp *model.Spans) error {
 	}
 }
 
+// charData returns the text of the current element, which holds no other
+// element of interest, and reads past its end.
+func (w *walker) charData() (string, error) {
+	var b strings.Builder
+	for depth := 0; ; {
+		tok, err := w.dec.Token()
+		if err != nil {
+			return "", unexpected(err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.CharData:
+			b.Write(t)
+		case xml.EndElement:
+			if depth == 0 {
+				return b.String(), nil
+			}
+			depth--
+		}
+	}
+}
+
+// memoOrigin returns the author and date of a memo from its parameters.
+// Hancom Office writes CreateDateTime as local time with a literal Z, so the
+// date is taken from the FILETIME in Command, which is UTC, and only without
+// one from CreateDateTime, less the Z.
+func memoOrigin(params map[string]string) (author, date string) {
+	author, date = model.MemoCommand(params["Command"])
+	if a := params["Author"]; a != "" {
+		author = a
+	}
+	if date == "" {
+		date = strings.TrimSuffix(params["CreateDateTime"], "Z")
+	}
+	return author, date
+}
+
 // flatten returns the text of every hp:t inside the current element, one
 // line per paragraph, ignoring tables and nested lists.
 func (w *walker) flatten() (model.Spans, error) {
@@ -656,6 +729,15 @@ func (w *walker) flatten() (model.Spans, error) {
 					return nil, err
 				}
 				continue
+			case "stringParam":
+				if w.params != nil && inPara == 0 {
+					s, err := w.charData()
+					if err != nil {
+						return nil, err
+					}
+					w.params[attr(t, "name")] = s
+					continue
+				}
 			case "p":
 				inPara++
 			}

@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/jollaman999/why-hwp/internal/limits"
@@ -68,6 +69,8 @@ const (
 	tagTable        = tagBegin + 61
 	tagShapePicture = tagBegin + 69
 	tagMemoList     = tagBegin + 77
+	tagTrackChange  = tagBegin + 80 // not in the 1.3 specification
+	tagTrackAuthor  = tagBegin + 81 // not in the 1.3 specification
 )
 
 // Range tag kinds of tracked insertions and deletions (DocInfo
@@ -169,7 +172,8 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 	if err != nil {
 		return nil, fmt.Errorf("DocInfo: %w", err)
 	}
-	if err := readDocInfo(recs, streams, compressed, sum); err != nil {
+	changes, err := readDocInfo(recs, streams, compressed, sum)
+	if err != nil {
 		return nil, fmt.Errorf("DocInfo: %w", err)
 	}
 
@@ -179,6 +183,7 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 	}
 	sum.Sections = len(sections)
 	w := &walker{doc: doc}
+	var tally model.ChangeTally
 	for i, name := range sections {
 		data, err := sectionStream(streams, name, compressed, &text)
 		if err != nil {
@@ -190,8 +195,13 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 		}
 		tree := buildTree(recs)
 		w.section(i, tree)
-		sum.TrackChanges += changeMarks(tree)
+		changeMarks(tree, func(r trackRange) {
+			sum.TrackChanges++
+			author, date := changes.origin(r.id)
+			tally.Add(author, date, r.change == model.Deleted)
+		})
 	}
+	sum.ChangeAuthors = tally.Authors
 	w.pairMemos()
 
 	for _, b := range doc.Blocks {
@@ -323,7 +333,76 @@ func buildTree(recs []record) []*node {
 	return roots
 }
 
-func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum *model.Summary) error {
+// changeRecords are the DocInfo TRACK_CHANGE and TRACK_CHANGE_AUTHOR records.
+// Range tags name a change, and a change its author, by position from 1.
+// Unused records of earlier edits stay in them.
+type changeRecords struct {
+	changes []changeRecord
+	authors []string
+}
+
+type changeRecord struct {
+	date   string
+	author int
+}
+
+// origin returns the author and date of the change with the given id.
+func (c changeRecords) origin(id uint32) (author, date string) {
+	if id == 0 || uint64(id) > uint64(len(c.changes)) {
+		return "", ""
+	}
+	r := c.changes[id-1]
+	if r.author > 0 && r.author <= len(c.authors) {
+		author = c.authors[r.author-1]
+	}
+	return author, r.date
+}
+
+// parseChange reads a TRACK_CHANGE record: kind (4), year, month, day, hour
+// and minute (2 each) in the local time of the PC that made the change, then
+// the author (2). Hancom Office converts the time with the zone of the PC it
+// runs on when it saves HWPX, and so does this. A short record or a date
+// that does not exist gives no date.
+func parseChange(b []byte) changeRecord {
+	rd := &reader{b: b}
+	rd.take(4)
+	var d [6]int
+	for i := range d {
+		if v := rd.take(2); v != nil {
+			d[i] = int(binary.LittleEndian.Uint16(v))
+		}
+	}
+	if rd.err != nil {
+		return changeRecord{}
+	}
+	r := changeRecord{author: d[5]}
+	at := time.Date(d[0], time.Month(d[1]), d[2], d[3], d[4], 0, 0, time.Local)
+	if d[0] >= 1 && d[0] <= 9999 && d[1] >= 1 && d[1] <= 12 && d[2] >= 1 && at.Day() == d[2] && d[3] < 24 && d[4] < 60 {
+		r.date = model.DateString(at)
+	}
+	return r
+}
+
+// parseChangeAuthor reads the name in a TRACK_CHANGE_AUTHOR record: its
+// length in UTF-16 units (4) and the units.
+func parseChangeAuthor(b []byte) string {
+	if len(b) < 4 {
+		return ""
+	}
+	n := binary.LittleEndian.Uint32(b)
+	b = b[4:]
+	if uint64(n)*2 > uint64(len(b)) {
+		return ""
+	}
+	u := make([]uint16, n)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
+}
+
+func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum *model.Summary) (changeRecords, error) {
+	var changes changeRecords
 	bins := newBinStreams(streams)
 	for _, r := range recs {
 		switch r.tag {
@@ -334,29 +413,32 @@ func readDocInfo(recs []record, streams map[string][]byte, compressed bool, sum 
 		case tagStyle:
 			st, err := parseStyle(r.data, len(sum.Styles))
 			if err != nil {
-				return err
+				return changes, err
 			}
 			sum.Styles = append(sum.Styles, st)
 		case tagBinData:
 			bi, err := parseBinData(r.data, len(sum.BinData)+1, bins, compressed)
 			if err != nil {
-				return err
+				return changes, err
 			}
 			sum.BinData = append(sum.BinData, bi)
+		case tagTrackChange:
+			changes.changes = append(changes.changes, parseChange(r.data))
+		case tagTrackAuthor:
+			changes.authors = append(changes.authors, parseChangeAuthor(r.data))
 		}
 	}
-	return nil
+	return changes, nil
 }
 
-// changeMarks counts the tracked insertion and deletion range tags, as
+// changeMarks calls each for the tracked insertion and deletion range tags, as
 // paraChanges reads them, of every paragraph under nodes, those of cells,
 // headers and other objects included. A range that covers nothing is not
 // counted, and neither are the DocInfo TRACK_CHANGE records the tags point
 // to. The paragraph end character counts only for a range that takes the
 // break: the HWPX export writes any other range over it as an empty range
 // that does not take the break, which Hwp drops when it saves.
-func changeMarks(nodes []*node) int {
-	n := 0
+func changeMarks(nodes []*node, each func(trackRange)) {
 	for _, nd := range nodes {
 		if nd.tag == tagParaHeader {
 			cs := paraChanges(nd)
@@ -366,13 +448,12 @@ func changeMarks(nodes []*node) int {
 					end--
 				}
 				if r.start < end {
-					n++
+					each(r)
 				}
 			}
 		}
-		n += changeMarks(nd.kids)
+		changeMarks(nd.kids, each)
 	}
-	return n
 }
 
 // parseStyle reads HWPTAG_STYLE (4.2.11, table 47): local name, English
@@ -704,6 +785,7 @@ func paraText(n *node) []uint16 {
 type trackRange struct {
 	start, end uint32
 	change     model.Change
+	id         uint32 // DocInfo TRACK_CHANGE record, from 1
 }
 
 // changes are the tracked insertions and deletions of one paragraph.
@@ -775,7 +857,8 @@ func paraChanges(n *node) changes {
 			start := binary.LittleEndian.Uint32(d)
 			end := binary.LittleEndian.Uint32(d[4:])
 			var c model.Change
-			switch binary.LittleEndian.Uint32(d[8:]) >> 24 {
+			tag := binary.LittleEndian.Uint32(d[8:])
+			switch tag >> 24 {
 			case rangeInsert:
 				c = model.Inserted
 			case rangeDelete:
@@ -784,7 +867,7 @@ func paraChanges(n *node) changes {
 				continue
 			}
 			if start <= end {
-				cs.ranges = append(cs.ranges, trackRange{start, end, c})
+				cs.ranges = append(cs.ranges, trackRange{start, end, c, tag & 0xffffff})
 			}
 		}
 	}
@@ -1038,14 +1121,14 @@ func (w *walker) memoAnchor(loc string, ctrl *node, change model.Change) {
 	num := -1
 	rd := &reader{b: ctrl.data}
 	rd.take(4 + 4 + 1)
-	rd.wstr()
+	author, date := model.MemoCommand(rd.wstr())
 	rd.take(4)
 	if b := rd.take(4); b != nil {
 		num = int(binary.LittleEndian.Uint32(b))
 	}
 	sum := &w.doc.Summary
 	w.memoAnchors = append(w.memoAnchors, memoAnchor{idx: len(sum.Memos), num: num, change: change})
-	sum.Memos = append(sum.Memos, model.Memo{Loc: loc, End: model.MemoEndMissing})
+	sum.Memos = append(sum.Memos, model.Memo{Loc: loc, Author: author, Date: date, End: model.MemoEndMissing})
 }
 
 // fieldEnd closes the field opened last. The field end character carries

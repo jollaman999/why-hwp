@@ -105,7 +105,11 @@ type Summary struct {
 	Pictures     []Picture   `json:"pictures"`
 	BinData      []BinItem   `json:"binData"`
 	OwnerMarks   []OwnerMark `json:"ownerMarks"`
-	View         View        `json:"view,omitempty"` // view the text is in; empty when the reader has no views
+
+	// ChangeAuthors splits TrackChanges by author.
+	ChangeAuthors []ChangeAuthor `json:"changeAuthors"`
+
+	View View `json:"view,omitempty"` // view the text is in; empty when the reader has no views
 }
 
 // Table is one table, nested ones included.
@@ -116,11 +120,16 @@ type Table struct {
 }
 
 // Memo is a memo (hwpx, hwp) or comment (docx). Loc is the paragraph or cell
-// that holds the memo anchor; for docx it is empty.
+// that holds the memo anchor; for docx it is empty. Author and Date are ""
+// when the document does not give them. Date is as DateString writes it for
+// hwp and hwpx, except that an hwpx memo without a FILETIME has its date as
+// stored; docx dates are as stored.
 type Memo struct {
-	Loc  string  `json:"loc"`
-	Text string  `json:"text"`
-	End  MemoEnd `json:"-"`
+	Loc    string  `json:"loc"`
+	Text   string  `json:"text"`
+	Author string  `json:"author,omitempty"`
+	Date   string  `json:"date,omitempty"`
+	End    MemoEnd `json:"-"`
 }
 
 // MemoEnd tells whether the field that anchors a memo is closed.

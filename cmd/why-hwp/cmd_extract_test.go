@@ -56,7 +56,7 @@ func TestExtractCommand(t *testing.T) {
 		t.Errorf("text:\n%s\nwant:\n%s", text, samplePage2Text)
 	}
 	info, _ := runOK(t, "info", out)
-	for _, want := range []string{"sections       1\n", "paragraphs     7\n", "  s0/p1/t0\t2x3\n", "  s0/p4\t가짜 메모: 표현을 다듬을 것\n", "  s0/p6\timage1\n"} {
+	for _, want := range []string{"sections       1\n", "paragraphs     7\n", "  s0/p1/t0\t2x3\n", "  s0/p4\t가짜 메모: 표현을 다듬을 것\twhy-hwp, 2026-11-11T04:56:45Z\n", "  s0/p6\timage1\n"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q:\n%s", want, info)
 		}
