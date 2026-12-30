@@ -151,6 +151,10 @@ impl core::fmt::Display for LoadError {
 #[derive(Clone, Debug)]
 pub struct Database {
     faces: SlotMap<InnerId, FaceInfo>,
+    // why-hwp: the faces of each family name, in the order of `faces`. Made by the
+    // first query and dropped when a face is added or removed.
+    #[cfg(feature = "std")]
+    by_family: std::sync::OnceLock<std::collections::HashMap<String, Vec<InnerId>>>,
     family_serif: String,
     family_sans_serif: String,
     family_cursive: String,
@@ -178,6 +182,8 @@ impl Database {
     pub fn new() -> Self {
         Database {
             faces: SlotMap::with_key(),
+            #[cfg(feature = "std")]
+            by_family: Default::default(),
             family_serif: "Times New Roman".to_string(),
             family_sans_serif: "Arial".to_string(),
             family_cursive: "Comic Sans MS".to_string(),
@@ -208,6 +214,7 @@ impl Database {
             for index in 0..n {
                 match parse_face_info(source.clone(), data, index) {
                     Ok(mut info) => {
+                        self.forget_families();
                         let id = self.faces.insert_with_key(|k| {
                             info.id = ID(k);
                             info
@@ -594,6 +601,7 @@ impl Database {
     ///
     /// The `id` field should be set to [`ID::dummy()`] and will be then overwritten by this method.
     pub fn push_face_info(&mut self, mut info: FaceInfo) -> ID {
+        self.forget_families();
         ID(self.faces.insert_with_key(|k| {
             info.id = ID(k);
             info
@@ -608,6 +616,7 @@ impl Database {
     /// after loading a large directory with fonts.
     /// Or a specific face from a font.
     pub fn remove_face(&mut self, id: ID) {
+        self.forget_families();
         self.faces.remove(id.0);
     }
 
@@ -670,12 +679,7 @@ impl Database {
     pub fn query(&self, query: &Query) -> Option<ID> {
         for family in query.families {
             let name = self.family_name(family);
-            let candidates: Vec<_> = self
-                .faces
-                .iter()
-                .filter(|(_, face)| face.families.iter().any(|family| family.0 == name))
-                .map(|(_, info)| info)
-                .collect();
+            let candidates = self.family_faces(name);
 
             if !candidates.is_empty() {
                 if let Some(index) = find_best_match(&candidates, query) {
@@ -685,6 +689,38 @@ impl Database {
         }
 
         None
+    }
+
+    // why-hwp: usvg queries the database for every piece of text, and comparing the
+    // name with those of a thousand faces each time took a third of the time of a PDF.
+    #[cfg(feature = "std")]
+    fn family_faces(&self, name: &str) -> Vec<&FaceInfo> {
+        let by_family = self.by_family.get_or_init(|| {
+            let mut map = std::collections::HashMap::<String, Vec<InnerId>>::new();
+            for (id, face) in &self.faces {
+                for family in &face.families {
+                    let ids = map.entry(family.0.clone()).or_default();
+                    // A face can have one name in several languages.
+                    if ids.last() != Some(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            map
+        });
+        let ids = by_family.get(name).map_or(&[][..], Vec::as_slice);
+        ids.iter().filter_map(|&id| self.faces.get(id)).collect()
+    }
+
+    #[cfg(not(feature = "std"))]
+    fn family_faces(&self, name: &str) -> Vec<&FaceInfo> {
+        let named = |face: &&FaceInfo| face.families.iter().any(|family| family.0 == name);
+        self.faces().filter(named).collect()
+    }
+
+    fn forget_families(&mut self) {
+        #[cfg(feature = "std")]
+        self.by_family.take();
     }
 
     /// Returns an iterator over the internal storage.
@@ -1113,6 +1149,39 @@ mod why_hwp_tests {
         assert_eq!(missing.with_data(|d| d.len()), None);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn query_follows_added_and_removed_faces() {
+        let face = |family: &str, weight| FaceInfo {
+            id: ID::dummy(),
+            source: Source::Binary(alloc::sync::Arc::new(Vec::<u8>::new())),
+            index: 0,
+            families: vec![
+                (family.to_string(), Language::English_UnitedStates),
+                (family.to_string(), Language::Korean_Korea),
+            ],
+            post_script_name: String::new(),
+            style: Style::Normal,
+            weight,
+            stretch: Stretch::Normal,
+            monospaced: false,
+        };
+        let find = |db: &Database, family| {
+            db.query(&Query { families: &[Family::Name(family)], ..Query::default() })
+        };
+        let mut db = Database::new();
+        assert_eq!(find(&db, "A"), None);
+        let first = db.push_face_info(face("A", Weight::NORMAL));
+        db.push_face_info(face("A", Weight::NORMAL));
+        db.push_face_info(face("B", Weight::BOLD));
+        assert_eq!(find(&db, "A"), Some(first));
+        db.remove_face(first);
+        let left = find(&db, "A").unwrap();
+        assert!(left != first && db.face(left).is_some());
+        assert_eq!(find(&db, "C"), None);
+        db.push_face_info(face("C", Weight::NORMAL));
+        assert!(find(&db, "C").is_some() && find(&db.clone(), "C").is_some());
     }
 
     fn name_table(family: &str, post_script: &str) -> Vec<u8> {

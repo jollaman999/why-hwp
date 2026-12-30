@@ -15,7 +15,7 @@ This directory holds what is needed to rebuild that file.
 | `src/` | The engine: argument parsing and the commands below, on top of rhwp's library API |
 | `patch-rhwp.sh` | Changes rhwp needs to build and run under WASI, then applies `patches/` |
 | `patches/` | Diffs against rhwp: layout fixes found by comparing with Hancom Office 2024, and change tracking and memos between HWP and HWPX |
-| `vendor/fontdb/` | fontdb 0.23.0 with one change for WASI (below), used in place of the crates.io copy |
+| `vendor/fontdb/` | fontdb 0.23.0 with the changes listed below, used in place of the crates.io copy |
 | `build.sh` | Fetches rhwp, patches it, builds, writes `engine.wasm.gz` and its SHA-256 |
 | `Cargo.lock` | Exact crate versions (rhwp's own lock file, then `cargo update`) |
 | `list-crates.py` | Writes `LICENSES/CRATES.md` |
@@ -252,7 +252,7 @@ patch, delete `wasm/rhwp-src` before building: the old tree is refused with
 rhwp v0.9.3 reads the change-tracking range tags in an HWP body but keeps the
 DocInfo records that describe them as raw bytes, writes no change tracking to
 HWPX and ignores the change marks of HWPX. rhwp left change tracking out of its
-1.0.0 scope (edwardkim/rhwp#8022), so why-hwp carries four patches, applied
+1.0.0 scope (edwardkim/rhwp#8022), so why-hwp carries five patches, applied
 after the layout patches and following the same rules. Each was checked against
 what Hancom Office 2024 writes from the same input, using rhwp's public sample
 `issue5169_viewtext_changetracking.hwp` (229 change records), a
@@ -309,6 +309,16 @@ output changes, and neither does any HWP or HWPX written from rhwp's 783
 public HWPX samples.
 Since rhwp v0.9.2 the HWPX parser pairs a `fieldEnd` this way itself, so the
 patch now holds only its two tests.
+
+`patches/rhwp-zzzz-insertbreak.patch` keeps an inserted paragraph break when
+the insertion also covers text and the paragraph has other changes. Hancom
+Office writes such a range with `paraend="0"`, so its HWPX no longer says that
+the break is new, and rejecting the change there leaves an empty paragraph.
+The patch writes `paraend="1"`. In the 229-change-record sample this is four
+paragraphs: rejecting all changes of the converted HWPX with `why-hwp changes`
+now gives the text Hancom Office 2024 gives when it rejects them in the HWP.
+Hancom Office opens an HWPX with these marks, but rejecting there still leaves
+the four empty paragraphs.
 
 Of the 18 documents the layout patches were measured with, the PDF, TXT and
 HWP outputs are the same byte for byte before and after the three patches. The
@@ -560,6 +570,28 @@ count: 40000 paragraphs took 50 s to convert to HWP in v0.7.0 and take 28 s,
 four times as long as 10000. The HWP, HWPX, text and PDF of the 18 documents
 are the same bytes with and without it.
 
+`patches/rhwp-zzzzz-tablerows.patch` does the same for a table with thousands
+of rows. The code that measures and lays out a row went through every cell of
+the table to find those of the row, and did so again for each page the table
+spans. An index of the cells by row, opened for as long as the table is
+borrowed (`renderer/layout/table_rows.rs`), answers these questions instead,
+and what holds for a whole table, such as its raw row heights and the frames of
+its closing rows, is worked out once. `DocumentCore::index_tables` keeps the
+indexes open while `convert` goes through the pages. Measured on an 8-core PC
+with a table of four columns, start of the program included:
+
+| Rows | To | v0.8.0 | Now |
+| --- | --- | --- | --- |
+| 2000 | HWP | 6.9 s | 4.3 s |
+| 2000 | TXT | 9.3 s | 6.3 s |
+| 4000 | HWP | 16.6 s | 8.9 s |
+| 8000 | HWP | not measured | 19.0 s |
+| 1000 | PDF | 16.6 s | 14.0 s |
+
+The PDF gains from the font index below as well. The HWP, HWPX, text and PDF of
+the 18 documents, and those of the tables above, are the same bytes as from
+v0.8.0.
+
 ## Page map patch
 
 `patches/rhwp-zzpagemap1.patch`, applied after every other patch, adds
@@ -617,8 +649,8 @@ in it whole to learn each face's names and style, and one PDF export loads
 the host font folders four times (once in `font-plan`, three times in
 `convert`), so a 475 MB Linux font folder meant about 2 GB of reads per PDF.
 
-`vendor/fontdb` is fontdb 0.23.0 from crates.io (MIT, `LICENSE` kept) with three
-changes in `src/lib.rs`, used under WASI only; other targets work as before:
+`vendor/fontdb` is fontdb 0.23.0 from crates.io (MIT, `LICENSE` kept) with four
+changes in `src/lib.rs`, the first three used under WASI only:
 
 1. `Source::File` data is read once per file and kept for the rest of the
    process.
@@ -637,6 +669,11 @@ changes in `src/lib.rs`, used under WASI only; other targets work as before:
    three sample documents takes 0.38-0.50 GB of memory where v0.7.0 took
    2.4-3.2 GB, part of it saved by keeping the engine's memory out of the Go
    heap.
+
+4. `query` looks a family name up in an index of the faces by name instead of
+   comparing it with the names of every face. usvg queries for each piece of
+   text, and with 505 MB of fonts installed that took a third of the time of a
+   PDF. The index is dropped when a face is added or removed.
 
 `Cargo.toml` swaps it in with `[patch.crates-io]`, so usvg, resvg and
 rhwp's vendored svg2pdf all use it. For the second change, the functions that

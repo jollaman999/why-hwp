@@ -1,0 +1,15 @@
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -758 +758,4 @@ impl Paragraph {
+-    /// written `paraend="0"`. At one position closing marks come first, then opening
++    /// written `paraend="0"`, but for an insertion of text and break: from
++    /// `paraend="0"` nothing tells that the break is new, and Hancom Office 2024
++    /// keeps an empty paragraph when it rejects the change. It takes `paraend="1"`
++    /// there too. At one position closing marks come first, then opening
+@@ -769,0 +773,3 @@ impl Paragraph {
++            let new_text_and_break = range.tag >> 24 == 0x10
++                && range.end == self.char_count
++                && range.start.saturating_add(1) < range.end;
+@@ -785 +791 @@ impl Paragraph {
+-                para_end: takes_break,
++                para_end: takes_break || new_text_and_break,

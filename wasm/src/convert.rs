@@ -48,6 +48,7 @@ fn to_hwp(doc: &mut DocumentCore) -> Result<Vec<u8>> {
 
 /// rhwp `export-text`: every page's text, each ending in a newline.
 fn to_text(doc: &DocumentCore) -> Result<String> {
+    let _tables = doc.index_tables();
     let pages = (0..doc.page_count())
         .map(|page| {
             doc.extract_page_text_native(page)
@@ -75,6 +76,7 @@ fn to_pdf(doc: &mut DocumentCore, data: &[u8], input: &str) -> Result<Vec<u8>> {
     if pages.is_empty() {
         return Err(Error::Failed("the document has no pages".into()));
     }
+    let _tables = doc.index_tables();
     Ok(doc
         .render_pages_pdf_native_with_options(&pages, &options)
         .map_err(|e| format!("render PDF: {e}"))?)

@@ -1,0 +1,1797 @@
+--- a/src/document_core/queries/rendering.rs
++++ b/src/document_core/queries/rendering.rs
+@@ -9755,7 +9755 @@ impl DocumentCore {
+-                    | PageItem::Table { para_index, .. } => {
+-                        if replayed.insert((sec_idx, *para_index)) {
+-                            Some(*para_index)
+-                        } else {
+-                            None
+-                        }
+-                    }
++                    | PageItem::Table { para_index, .. } => Some(*para_index),
+@@ -9767 +9761,5 @@ impl DocumentCore {
+-                            if ps.head_type == HeadType::Outline || ps.head_type == HeadType::Number
++                            // why-hwp: only a numbered paragraph is counted, so only it
++                            // is remembered. Every page replays all pages before it.
++                            if (ps.head_type == HeadType::Outline
++                                || ps.head_type == HeadType::Number)
++                                && replayed.insert((sec_idx, pi))
+@@ -9791,0 +9790,6 @@ impl DocumentCore {
++    /// why-hwp: hold the result while going through the pages of a document. A table then
++    /// gets its rows indexed once, not once for every page it spans.
++    pub fn index_tables(&self) -> crate::renderer::layout::table_rows::IndexedTables<'_> {
++        crate::renderer::layout::table_rows::index_body_tables(&self.document)
++    }
++
+--- a/src/model/table.rs
++++ b/src/model/table.rs
+@@ -12,0 +13 @@ mod row_frames;
++pub(crate) use row_frames::RowCellFrame;
+@@ -1939,3 +1940,8 @@ impl Table {
+-        self.row_sizes = storage.collect(
+-            (0..self.row_count).map(|r| self.cells.iter().filter(|c| c.row == r).count() as i16),
+-        )?;
++        // why-hwp: one pass over the cells, not one for each row.
++        let mut sizes = storage.filled(usize::from(self.row_count), 0i16)?;
++        for cell in &self.cells {
++            if let Some(size) = sizes.get_mut(usize::from(cell.row)) {
++                *size = size.wrapping_add(1);
++            }
++        }
++        self.row_sizes = sizes;
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -2974,3 +2974 @@ fn parse_table(
+-    table.row_sizes = (0..table.row_count)
+-        .map(|r| table.cells.iter().filter(|c| c.row == r).count() as i16)
+-        .collect();
++    table.rebuild_row_sizes();
+--- a/src/renderer/float_placement.rs
++++ b/src/renderer/float_placement.rs
+@@ -339,0 +340,4 @@ pub(crate) fn stored_complete_column_frame(table: &Table) -> bool {
++    super::layout::table_rows::stored_column_frame(table, solve_stored_column_frame)
++}
++
++fn solve_stored_column_frame(table: &Table) -> bool {
+@@ -351,0 +356,4 @@ pub(crate) fn complete_declared_column_grid(table: &Table) -> bool {
++    super::layout::table_rows::complete_column_grid(table, solve_declared_column_grid)
++}
++
++fn solve_declared_column_grid(table: &Table) -> bool {
+@@ -538 +546 @@ pub(crate) fn same_host_rowbreak_suffix_start(
+-    let heights = table.get_raw_row_heights();
++    let heights = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -634 +642 @@ pub(crate) fn stored_complete_row_frame_heights(
+-    if table.cells.iter().any(|cell| cell.row_span > 1) {
++    if crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1) {
+@@ -825,4 +833,3 @@ pub(crate) fn stored_plain_object_row_frame_heights(table: &Table) -> Option<Vec
+-    let mut rows = table
+-        .get_raw_row_heights()
+-        .into_iter()
+-        .map(|height| i32::try_from(height).ok())
++    let mut rows = crate::renderer::layout::table_rows::raw_row_heights(table)
++        .iter()
++        .map(|&height| i32::try_from(height).ok())
+@@ -1071,2 +1078,2 @@ pub(crate) fn stored_relocated_picture_caption_rows(
+-    let picture_cell = table.cells.iter().find(|cell| cell.row == 0)?;
+-    let caption_cell = table.cells.iter().find(|cell| cell.row == 1)?;
++    let picture_cell = crate::renderer::layout::table_rows::row_cells(table, 0).find(|cell| cell.row == 0)?;
++    let caption_cell = crate::renderer::layout::table_rows::row_cells(table, 1).find(|cell| cell.row == 1)?;
+@@ -3833,3 +3840 @@ pub(crate) fn stored_empty_picture_cell_frame(
+-    let row_height = table
+-        .cells
+-        .iter()
++    let row_height = crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -5113,3 +5118 @@ pub(crate) fn stored_nested_row_frames_with_storage<S: crate::storage::Storage>(
+-        for other in parent
+-            .cells
+-            .iter()
++        for other in crate::renderer::layout::table_rows::row_cells(parent, last_row)
+@@ -5354 +5357 @@ pub(crate) fn stored_rowbreak_closing_frame_height(
+-    let rows = table.get_raw_row_heights();
++    let rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -8455,3 +8458 @@ pub fn stored_cellbreak_fragment_row_end(
+-            table
+-                .cells
+-                .iter()
++            crate::renderer::layout::table_rows::row_cells(table, usize::from(row))
+@@ -8470 +8471 @@ pub fn stored_cellbreak_fragment_row_end(
+-        || table.cells.iter().any(|cell| {
++        || crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -12269,3 +12270 @@ pub(crate) fn native_repeat_grid_terminal_row_height_hu(
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, usize::from(row))
+@@ -13707,3 +13706 @@ pub(crate) fn para_offset_consumed_by_page_break(
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::row_cells(table, 0)
+--- a/src/renderer/float_placement/stored_opening_row_frame.rs
++++ b/src/renderer/float_placement/stored_opening_row_frame.rs
+@@ -53,4 +53,3 @@ pub(crate) fn stored_plain_opening_row_frame(
+-    let mut rows = table
+-        .get_raw_row_heights()
+-        .into_iter()
+-        .map(|height| i32::try_from(height).ok().filter(|height| *height > 0))
++    let mut rows = crate::renderer::layout::table_rows::raw_row_heights(table)
++        .iter()
++        .map(|&height| i32::try_from(height).ok().filter(|height| *height > 0))
+@@ -104,3 +103 @@ pub(crate) fn stored_plain_opening_row_frame(
+-        let row_opens_in_band = table
+-            .cells
+-            .iter()
++        let row_opens_in_band = crate::renderer::layout::table_rows::row_cells(table, last)
+--- a/src/renderer/float_placement/stored_rowspan_frame.rs
++++ b/src/renderer/float_placement/stored_rowspan_frame.rs
+@@ -56 +56 @@ pub(crate) fn mark_stored_row_owners<S: crate::storage::Storage>(
+-        || !table.cells.iter().any(|cell| cell.row_span > 1)
++        || !crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1)
+@@ -113 +113 @@ pub(super) fn closed_row_heights(table: &Table) -> Option<Vec<i32>> {
+-    for cell in table.cells.iter().filter(|cell| cell.row_span > 1) {
++    for cell in crate::renderer::layout::table_rows::span_cells(table).filter(|cell| cell.row_span > 1) {
+--- a/src/renderer/float_placement/stored_span_opening.rs
++++ b/src/renderer/float_placement/stored_span_opening.rs
+@@ -70,3 +70 @@ pub(crate) fn stored_span_opening_frame(
+-    let cells: Vec<_> = table
+-        .cells
+-        .iter()
++    let cells: Vec<_> = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -91,2 +89 @@ pub(crate) fn stored_span_opening_frame(
+-    let lower_bound: i64 = table
+-        .get_raw_row_heights()
++    let lower_bound: i64 = crate::renderer::layout::table_rows::raw_row_heights(table)
+--- a/src/renderer/height_measurer.rs
++++ b/src/renderer/height_measurer.rs
+@@ -1082,0 +1083 @@ fn measured_rows_match_declared(measured: &MeasuredTable, table: &Table, dpi: f6
++    let declared_rows = declared_row_heights_px(table, row_count, dpi);
+@@ -1084 +1085 @@ fn measured_rows_match_declared(measured: &MeasuredTable, table: &Table, dpi: f6
+-        let declared = declared_row_height_px(table, row, dpi);
++        let declared = declared_rows[row];
+@@ -1091,3 +1092 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -1098,0 +1098,11 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
++/// why-hwp: [`declared_row_height_px`] of rows `0..row_count`, in one pass over the cells.
++fn declared_row_heights_px(table: &Table, row_count: usize, dpi: f64) -> Vec<f64> {
++    let mut heights = vec![0.0f64; row_count];
++    for cell in table.cells.iter().filter(|cell| cell.row_span == 1) {
++        if let Some(height) = heights.get_mut(cell.row as usize) {
++            *height = height.max(hwpunit_to_px(cell.height as i32, dpi));
++        }
++    }
++    heights
++}
++
+@@ -1125,0 +1136 @@ pub(crate) fn keep_size_protected_declared_rows(table: &Table, row_heights: &mut
++    let declared_rows = declared_row_heights_px(table, row_heights.len(), dpi);
+@@ -1127 +1138 @@ pub(crate) fn keep_size_protected_declared_rows(table: &Table, row_heights: &mut
+-        let declared = declared_row_height_px(table, row, dpi);
++        let declared = declared_rows[row];
+@@ -1166 +1177 @@ pub(crate) fn fit_stored_hwpx_no_adjust_rowspans_with_storage<S: crate::storage:
+-            || !table.cells.iter().any(|cell| cell.row_span > 1)
++            || !crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1)
+@@ -1216 +1227 @@ pub(crate) fn fit_stored_hwpx_no_adjust_rowspans_with_storage<S: crate::storage:
+-        for cell in table.cells.iter().filter(|cell| cell.row_span > 1) {
++        for cell in crate::renderer::layout::table_rows::span_cells(table).filter(|cell| cell.row_span > 1) {
+@@ -1238,3 +1249 @@ pub(crate) fn fit_stored_hwpx_no_adjust_rowspans_with_storage<S: crate::storage:
+-        let saved_content_floor = table
+-            .cells
+-            .iter()
++        let saved_content_floor = crate::renderer::layout::table_rows::row_cells(table, row_count - 1)
+@@ -1425,0 +1435 @@ pub(crate) fn trim_stored_hwpx_inline_row_trailing_spacing_with_storage<
++        let declared_rows = declared_row_heights_px(table, measured.row_heights.len(), dpi);
+@@ -1431 +1441 @@ pub(crate) fn trim_stored_hwpx_inline_row_trailing_spacing_with_storage<
+-                    declared_row_height_px(table, row, dpi)
++                    declared_rows[row]
+@@ -1456 +1466 @@ pub(crate) fn trim_stored_hwpx_inline_row_trailing_spacing_with_storage<
+-            for cell in table.cells.iter().filter(|cell| cell.row as usize == row) {
++            for cell in crate::renderer::layout::table_rows::row_cells(table, row).filter(|cell| cell.row as usize == row) {
+@@ -1538,0 +1549 @@ fn declared_height_lands_on_a_row_boundary(
++    let declared_rows = declared_row_heights_px(table, measured.row_heights.len(), dpi);
+@@ -1544 +1555 @@ fn declared_height_lands_on_a_row_boundary(
+-        cumulative += declared_row_height_px(table, row, dpi);
++        cumulative += declared_rows[row];
+@@ -1560,0 +1572 @@ fn declared_fragment_closes_on_a_grown_row(
++    let declared_rows = declared_row_heights_px(table, measured.row_heights.len(), dpi);
+@@ -1566 +1578 @@ fn declared_fragment_closes_on_a_grown_row(
+-        let declared = declared_row_height_px(table, row, dpi);
++        let declared = declared_rows[row];
+@@ -1733 +1745 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
+-                        let owns_picture_padding = table.cells.iter().any(|source| {
++                        let owns_picture_padding = crate::renderer::layout::table_rows::row_cells(table, cell.row).any(|source| {
+@@ -1814 +1826 @@ pub(crate) fn measured_table_has_grown_text_row_with_storage<S: crate::storage::
+-        table.cells.iter().any(|cell| {
++        crate::renderer::layout::table_rows::row_cells(table, row).any(|cell| {
+@@ -4483,0 +4496 @@ let body_height=match nested_body_heights
++        let _rows = crate::renderer::layout::table_rows::open_rows(table);
+@@ -6472,0 +6486,11 @@ let body_height=match nested_body_heights
++        let declared_rows = declared_row_heights_px(table, row_count, self.dpi);
++        let mut reflowed_rows = vec![false; row_count];
++        for cell in table.cells.iter().filter(|cell| cell.row_span == 1) {
++            if let Some(reflowed) = reflowed_rows.get_mut(cell.row as usize) {
++                *reflowed = *reflowed
++                    || cell
++                        .paragraphs
++                        .iter()
++                        .any(crate::renderer::para_has_no_stored_line_segs);
++            }
++        }
+@@ -6474,11 +6498,2 @@ let body_height=match nested_body_heights
+-            .filter(|&r| {
+-                table.cells.iter().any(|cell| {
+-                    cell.row as usize == r
+-                        && cell.row_span == 1
+-                        && cell
+-                            .paragraphs
+-                            .iter()
+-                            .any(crate::renderer::para_has_no_stored_line_segs)
+-                })
+-            })
+-            .map(|r| (row_heights[r] - declared_row_height_px(table, r, self.dpi)).max(0.0))
++            .filter(|&r| reflowed_rows[r])
++            .map(|r| (row_heights[r] - declared_rows[r]).max(0.0))
+@@ -7043,4 +7058 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+-                let (cell_index, cell) = table
+-                    .cells
+-                    .iter()
+-                    .enumerate()
++                let (cell_index, cell) = crate::renderer::layout::table_rows::numbered_row_cells(table, mc.row)
+@@ -7185 +7197 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+-            (0..row_heights.len()).map(|row| declared_row_height_px(table, row, self.dpi)),
++            declared_row_heights_px(table, row_heights.len(), self.dpi).into_iter(),
+@@ -7210,3 +7222 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+-            has_header_cells: table
+-                .cells
+-                .iter()
++            has_header_cells: crate::renderer::layout::table_rows::row_cells(table, 0)
+@@ -7572,3 +7582 @@ impl MeasuredTable {
+-        self.cells
+-            .iter()
+-            .filter(|c| row >= c.row && row < c.row + c.row_span)
++        crate::renderer::layout::table_rows::measured_covering_cells(self, row)
+@@ -7646,3 +7654,2 @@ impl MeasuredTable {
+-        self.cells
+-            .iter()
+-            .filter(|c| c.row == row && c.row_span == 1)
++        crate::renderer::layout::table_rows::measured_row_cells(self, row)
++            .filter(|c| c.row_span == 1)
+@@ -7664,4 +7671,2 @@ impl MeasuredTable {
+-        let cells_in_row: Vec<&MeasuredCell> = self
+-            .cells
+-            .iter()
+-            .filter(|c| c.row == row && c.row_span == 1)
++        let cells_in_row: Vec<&MeasuredCell> = crate::renderer::layout::table_rows::measured_row_cells(self, row)
++            .filter(|c| c.row_span == 1)
+@@ -7684,4 +7689,2 @@ impl MeasuredTable {
+-        for c in self
+-            .cells
+-            .iter()
+-            .filter(|c| c.row == row && c.row_span == 1)
++        for c in crate::renderer::layout::table_rows::measured_row_cells(self, row)
++            .filter(|c| c.row_span == 1)
+--- a/src/renderer/height_measurer/reflow_cell_frames.rs
++++ b/src/renderer/height_measurer/reflow_cell_frames.rs
+@@ -46 +46 @@ impl HeightMeasurer {
+-                if table.cells.iter().any(|cell| {
++                if crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -54,3 +54 @@ impl HeightMeasurer {
+-                        table
+-                            .cells
+-                            .iter()
++                        crate::renderer::layout::table_rows::row_cells(table, row)
+--- a/src/renderer/height_measurer/rowspan_block.rs
++++ b/src/renderer/height_measurer/rowspan_block.rs
+@@ -37,4 +37,2 @@ impl MeasuredTable {
+-            && self
+-                .cells
+-                .iter()
+-                .filter(|c| c.row == row && c.row_span > 1)
++            && crate::renderer::layout::table_rows::measured_row_cells(self, row)
++                .filter(|c| c.row_span > 1)
+@@ -50,3 +48 @@ impl MeasuredTable {
+-        self.cells
+-            .iter()
+-            .filter(|c| c.row == row)
++        crate::renderer::layout::table_rows::measured_row_cells(self, row)
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -2330 +2330 @@ fn is_two_row_picture_caption_rowbreak_table(table: &crate::model::table::Table)
+-    let has_illustration = table.cells.iter().any(|cell| {
++    let has_illustration = crate::renderer::layout::table_rows::row_cells(table, 0).any(|cell| {
+@@ -2341,3 +2341 @@ fn is_two_row_picture_caption_rowbreak_table(table: &crate::model::table::Table)
+-    let has_caption_text = table
+-        .cells
+-        .iter()
++    let has_caption_text = crate::renderer::layout::table_rows::row_cells(table, 1)
+@@ -4686 +4684 @@ mod table_row_heights;
+-mod table_rows;
++pub(crate) mod table_rows;
+@@ -5009,13 +5007 @@ impl LayoutEngine {
+-        let indices = self.table_row_index_cache.lookup(table).map_or_else(
+-            || {
+-                table
+-                    .cells
+-                    .iter()
+-                    .enumerate()
+-                    .filter(|(_, cell)| usize::from(cell.row) == row)
+-                    .map(|(index, _)| index)
+-                    .collect::<Vec<_>>()
+-            },
+-            |rows| rows.starting(row).to_vec(),
+-        );
+-        indices.into_iter().map(move |index| &table.cells[index])
++        table_rows::row_cells(table, row)
+@@ -5028,13 +5014 @@ impl LayoutEngine {
+-        let indices = self.table_row_index_cache.lookup(table).map_or_else(
+-            || {
+-                table
+-                    .cells
+-                    .iter()
+-                    .enumerate()
+-                    .filter(|(_, cell)| cell.row_span > 1)
+-                    .map(|(index, _)| index)
+-                    .collect::<Vec<_>>()
+-            },
+-            |rows| rows.spanning().to_vec(),
+-        );
+-        indices.into_iter().map(move |index| &table.cells[index])
++        table_rows::span_cells(table)
+@@ -5081,4 +5055 @@ impl LayoutEngine {
+-        self.table_row_index_cache.lookup(table).map_or_else(
+-            || std::sync::Arc::new(table.get_raw_row_heights()),
+-            |rows| rows.raw_heights(),
+-        )
++        table_rows::raw_row_heights(table)
+--- a/src/renderer/layout/border_rendering.rs
++++ b/src/renderer/layout/border_rendering.rs
+@@ -536,3 +536 @@ pub(crate) fn render_spaced_cell_borders(
+-            let end_cell = table
+-                .cells
+-                .iter()
++            let end_cell = crate::renderer::layout::table_rows::row_cells(table, usize::from(zone.end_row))
+--- a/src/renderer/layout/border_rendering/row_column_geometry.rs
++++ b/src/renderer/layout/border_rendering/row_column_geometry.rs
+@@ -71 +71 @@ impl RowColumnGeometry {
+-        for (row, frames) in table.closing_row_frames().into_iter().enumerate() {
++        for (row, frames) in super::super::table_rows::closing_row_frames(table).iter().enumerate() {
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -2781 +2781 @@ impl LayoutEngine {
+-        for peer in table.cells.iter().filter(|peer| peer.row == cell.row) {
++        for peer in crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row)).filter(|peer| peer.row == cell.row) {
+@@ -2861,3 +2861 @@ impl LayoutEngine {
+-        let mut peers: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut peers: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -3080,3 +3078,2 @@ impl LayoutEngine {
+-            && table.cells.iter().any(|cell| {
+-                usize::from(cell.row) == row
+-                    && self.original_stored_text_frame_cell(cell, table, styles)
++            && self.cells_starting_on_row(table, row).any(|cell| {
++                self.original_stored_text_frame_cell(cell, table, styles)
+@@ -3131 +3128 @@ impl LayoutEngine {
+-        if table.cells.iter().any(|cell| {
++        if crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -5143 +5140 @@ impl LayoutEngine {
+-                let end_cell = table.cells.iter().find(|c| {
++                let end_cell = crate::renderer::layout::table_rows::row_cells(table, zone.end_row as usize).find(|c| {
+@@ -5175,3 +5172 @@ impl LayoutEngine {
+-                                        table
+-                                            .cells
+-                                            .iter()
++                                        self.cells_starting_on_row(table, sr)
+@@ -5979,3 +5974 @@ impl LayoutEngine {
+-            for prior in table
+-                .cells
+-                .iter()
++            for prior in crate::renderer::layout::table_rows::row_cells(table, usize::from(row))
+@@ -6077,4 +6070,2 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
+-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++        self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -7414,3 +7405 @@ impl LayoutEngine {
+-        let lost_padding = table
+-            .cells
+-            .iter()
++        let lost_padding = self.cells_starting_on_row(table, row)
+@@ -15297,3 +15286 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells = table
+-            .cells
+-            .iter()
++        let mut row_cells = crate::renderer::layout::table_rows::row_cells(table, 0)
+@@ -15635 +15622 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        for cell in table.cells.iter().filter(|cell| cell.row == 0) {
++        for cell in crate::renderer::layout::table_rows::row_cells(table, 0).filter(|cell| cell.row == 0) {
+@@ -16110,3 +16097 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            && table
+-                .cells
+-                .iter()
++            && self.cells_starting_on_row(table, row)
+@@ -16114,3 +16099 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            && table
+-                .cells
+-                .iter()
++            && self.cells_starting_on_row(table, row)
+@@ -16204 +16187 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            || table.cells.iter().any(|cell| {
++            || crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -16215,3 +16198 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        for cell in table
+-            .cells
+-            .iter()
++        for cell in self.cells_starting_on_row(table, row)
+@@ -16264,3 +16245 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -16972,3 +16951 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let cut_index = table
+-            .cells
+-            .iter()
++        let cut_index = crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -17125,3 +17102 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let cut_index = table
+-            .cells
+-            .iter()
++        let cut_index = crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -17347,3 +17322 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -19587,3 +19560 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                            let mut row_cells: Vec<&crate::model::table::Cell> = nt
+-                                .cells
+-                                .iter()
++                            let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(nt, ri)
+@@ -19594,3 +19565 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                            let starts_span = nt
+-                                .cells
+-                                .iter()
++                            let starts_span = self.cells_starting_on_row(nt, ri)
+@@ -20919,3 +20888 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                                            let top_pad = t
+-                                                .cells
+-                                                .iter()
++                                            let top_pad = crate::renderer::layout::table_rows::row_cells(t, 0)
+@@ -22190,4 +22157 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                table
+-                    .cells
+-                    .iter()
+-                    .enumerate()
++                crate::renderer::layout::table_rows::numbered_row_cells(table, row)
+@@ -22726,3 +22690 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                || table
+-                    .cells
+-                    .iter()
++                || crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -23508 +23470 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        for peer in table.cells.iter().filter(|peer| peer.row == cell.row) {
++        for peer in crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row)).filter(|peer| peer.row == cell.row) {
+@@ -24067,3 +24029 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -24770 +24730 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            && table.cells.iter().any(|peer| {
++            && crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row)).any(|peer| {
+@@ -24880,3 +24840 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -24906,3 +24864 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -24993,3 +24949 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -25063,3 +25017 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -25155 +25107 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let first = table.cells.iter().find(|cell| cell.row == 0)?;
++        let first = crate::renderer::layout::table_rows::row_cells(table, 0).find(|cell| cell.row == 0)?;
+@@ -25164 +25116 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let caption = table.cells.iter().find(|cell| cell.row == 1)?;
++        let caption = crate::renderer::layout::table_rows::row_cells(table, 1).find(|cell| cell.row == 1)?;
+@@ -25236,3 +25188 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            let count = table
+-                .cells
+-                .iter()
++            let count = self.cells_starting_on_row(table, row)
+@@ -25353,3 +25303 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -25643 +25591 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                && table.cells.iter().any(|cell| {
++                && self.cells_starting_on_row(table, row).any(|cell| {
+@@ -25697,3 +25645 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut owners: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut owners: Vec<_> = crate::renderer::layout::table_rows::covering_cells(table, row)
+@@ -25965,3 +25911 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -26034,3 +25978 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells = table
+-            .cells
+-            .iter()
++        let mut row_cells = self.cells_starting_on_row(table, row)
+@@ -26057,3 +25999 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -26299,3 +26239 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -26336,3 +26274 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -26396,3 +26332 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -26561,3 +26495 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -26701,3 +26633 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -26882,3 +26812 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let minimum = table
+-            .cells
+-            .iter()
++        let minimum = self.cells_starting_on_row(table, row)
+@@ -27167,4 +27095,2 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            return table
+-                .cells
+-                .iter()
+-                .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++            return self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -27174,4 +27100,2 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let has_raw_rewind = table
+-            .cells
+-            .iter()
+-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++        let has_raw_rewind = self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -27202,4 +27126,2 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
+-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++        self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -27256,3 +27178 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let others: Vec<_> = table
+-            .cells
+-            .iter()
++        let others: Vec<_> = crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -28397 +28317 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let source = table.cells.iter().find(|cell| {
++        let source = crate::renderer::layout::table_rows::span_cells(table).find(|cell| {
+@@ -28407,3 +28327 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            table
+-                .cells
+-                .iter()
++            self.cells_starting_on_row(table, r)
+@@ -28987,4 +28905,2 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
+-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -29396 +29312 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table.cells.iter().any(|cell| {
++        crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -29525,3 +29441 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -29564 +29478 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                    && !table.cells.iter().any(|owner| {
++                    && !crate::renderer::layout::table_rows::covering_cells(table, row).any(|owner| {
+@@ -31747 +31661 @@ content_cell_y + pad_top + match cell.vertical_align {
+-                        && child.cells.iter().any(|cell| {
++                        && crate::renderer::layout::table_rows::covering_cells(child, row).any(|cell| {
+@@ -32419 +32333 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            let rowspan_touched = table.cells.iter().any(|cell| {
++            let rowspan_touched = crate::renderer::layout::table_rows::covering_cells(table, r).any(|cell| {
+@@ -32430,3 +32344 @@ content_cell_y + pad_top + match cell.vertical_align {
+-            let has_single_row_cells = table
+-                .cells
+-                .iter()
++            let has_single_row_cells = self.cells_starting_on_row(table, r)
+@@ -32777,4 +32689,2 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
+-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++        self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -33165,3 +33075 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -33195,3 +33103 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -33222,3 +33128 @@ content_cell_y + pad_top + match cell.vertical_align {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
+--- a/src/renderer/layout/table_layout/declared_first_frame.rs
++++ b/src/renderer/layout/table_layout/declared_first_frame.rs
+@@ -157,3 +157 @@ impl LayoutEngine {
+-        let height = table
+-            .cells
+-            .iter()
++        let height = self.cells_starting_on_row(table, row)
+--- a/src/renderer/layout/table_layout/empty_line_flow.rs
++++ b/src/renderer/layout/table_layout/empty_line_flow.rs
+@@ -365,3 +365 @@ impl LayoutEngine {
+-            && table
+-                .cells
+-                .iter()
++            && crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+--- a/src/renderer/layout/table_layout/nested_row_page_band.rs
++++ b/src/renderer/layout/table_layout/nested_row_page_band.rs
+@@ -115,3 +115 @@ impl LayoutEngine {
+-        let last_content = child
+-            .cells
+-            .iter()
++        let last_content = self.cells_starting_on_row(child, last)
+--- a/src/renderer/layout/table_layout/plain_cell_flow.rs
++++ b/src/renderer/layout/table_layout/plain_cell_flow.rs
+@@ -19,4 +19 @@ impl super::LayoutEngine {
+-        table
+-            .cells
+-            .iter()
+-            .enumerate()
++        crate::renderer::layout::table_rows::numbered_span_cells(table)
+@@ -115 +112,2 @@ impl super::LayoutEngine {
+-        table.cells.iter().any(|cell| {
++        // A cell that continues past the row spans rows.
++        self.spanning_cells(table).any(|cell| {
+@@ -387 +385 @@ impl super::LayoutEngine {
+-        for (index, cell) in table.cells.iter().enumerate().filter(|(_, cell)| {
++        for (index, cell) in crate::renderer::layout::table_rows::numbered_span_cells(table).filter(|(_, cell)| {
+--- a/src/renderer/layout/table_layout/row_physical_band.rs
++++ b/src/renderer/layout/table_layout/row_physical_band.rs
+@@ -551,3 +551 @@ impl LayoutEngine {
+-            || table
+-                .cells
+-                .iter()
++            || crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -558,3 +556 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::covering_cells(table, row)
+--- a/src/renderer/layout/table_layout/rowspan_fragment_height.rs
++++ b/src/renderer/layout/table_layout/rowspan_fragment_height.rs
+@@ -141,3 +141 @@ impl LayoutEngine {
+-            let declared = table
+-                .cells
+-                .iter()
++            let declared = self.cells_starting_on_row(table, row)
+--- a/src/renderer/layout/table_layout/stored_body_closed_frame.rs
++++ b/src/renderer/layout/table_layout/stored_body_closed_frame.rs
+@@ -355 +355 @@ impl LayoutEngine {
+-        if table.cells.iter().any(|cell| {
++        if crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -375,4 +375 @@ impl LayoutEngine {
+-        let (ordinary, spans): (Vec<_>, Vec<_>) = table
+-            .cells
+-            .iter()
+-            .enumerate()
++        let (ordinary, spans): (Vec<_>, Vec<_>) = crate::renderer::layout::table_rows::numbered_covering_cells(table, row)
+--- a/src/renderer/layout/table_layout/stored_first_line_restart.rs
++++ b/src/renderer/layout/table_layout/stored_first_line_restart.rs
+@@ -80 +80 @@ impl LayoutEngine {
+-                && table.cells.iter().any(|other| {
++                && crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row)).any(|other| {
+@@ -87,3 +87 @@ impl LayoutEngine {
+-            let mut siblings = table
+-                .cells
+-                .iter()
++            let mut siblings = crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+--- a/src/renderer/layout/table_layout/stored_inline_closing_frame.rs
++++ b/src/renderer/layout/table_layout/stored_inline_closing_frame.rs
+@@ -62 +62 @@ impl LayoutEngine {
+-        let rows = table.get_raw_row_heights();
++        let rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -113 +113 @@ impl LayoutEngine {
+-            || table.cells.iter().any(|cell| {
++            || crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+--- a/src/renderer/layout/table_layout/stored_inline_row_frame.rs
++++ b/src/renderer/layout/table_layout/stored_inline_row_frame.rs
+@@ -314 +314 @@ impl LayoutEngine {
+-        let source_rows = table.get_raw_row_heights();
++        let source_rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+--- a/src/renderer/layout/table_layout/stored_intra_paragraph_frame.rs
++++ b/src/renderer/layout/table_layout/stored_intra_paragraph_frame.rs
+@@ -229 +229 @@ impl LayoutEngine {
+-        let rows = table.get_raw_row_heights();
++        let rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -541 +541 @@ impl LayoutEngine {
+-        let rows = table.get_raw_row_heights();
++        let rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -588,3 +588 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -672,3 +670 @@ impl LayoutEngine {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -723,2 +719 @@ impl LayoutEngine {
+-        let declared = table
+-            .get_raw_row_heights()
++        let declared = crate::renderer::layout::table_rows::raw_row_heights(table)
+--- a/src/renderer/layout/table_layout/stored_nested_frame_row_end.rs
++++ b/src/renderer/layout/table_layout/stored_nested_frame_row_end.rs
+@@ -30 +30 @@ impl LayoutEngine {
+-            || table.cells.iter().any(|cell| {
++            || crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+--- a/src/renderer/layout/table_layout/stored_nested_page_band.rs
++++ b/src/renderer/layout/table_layout/stored_nested_page_band.rs
+@@ -126,3 +126 @@ impl LayoutEngine {
+-                && child
+-                    .cells
+-                    .iter()
++                && self.cells_starting_on_row(child, last)
+--- a/src/renderer/layout/table_layout/stored_ordinary_row_frame.rs
++++ b/src/renderer/layout/table_layout/stored_ordinary_row_frame.rs
+@@ -119 +119 @@ impl LayoutEngine {
+-        let raw = table.get_raw_row_heights();
++        let raw = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -148,3 +148 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        self.cells_starting_on_row(table, row)
+@@ -176 +174 @@ impl LayoutEngine {
+-            && !table.cells.iter().any(|cell| {
++            && !crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -195 +193 @@ impl LayoutEngine {
+-            || table.cells.iter().any(|cell| {
++            || crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -203,3 +201 @@ impl LayoutEngine {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -440 +436 @@ impl LayoutEngine {
+-        let mut cells = table.cells.iter().filter(|cell| {
++        let mut cells = crate::renderer::layout::table_rows::covering_cells(table, row).filter(|cell| {
+--- a/src/renderer/layout/table_layout/stored_page_unit_frames.rs
++++ b/src/renderer/layout/table_layout/stored_page_unit_frames.rs
+@@ -44 +44 @@ impl LayoutEngine {
+-            let raw_rows = table.get_raw_row_heights();
++            let raw_rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -183 +183 @@ impl LayoutEngine {
+-            || table.cells.iter().any(|other| {
++            || crate::renderer::layout::table_rows::covering_cells(table, row).any(|other| {
+@@ -192 +192 @@ impl LayoutEngine {
+-        for peer in table.cells.iter().filter(|peer| peer.row == cell.row) {
++        for peer in crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row)).filter(|peer| peer.row == cell.row) {
+--- a/src/renderer/layout/table_layout/stored_plain_row_frame.rs
++++ b/src/renderer/layout/table_layout/stored_plain_row_frame.rs
+@@ -81,3 +81 @@ impl LayoutEngine {
+-        let owners: Vec<_> = table
+-            .cells
+-            .iter()
++        let owners: Vec<_> = crate::renderer::layout::table_rows::covering_cells(table, row)
+@@ -194,3 +192 @@ impl LayoutEngine {
+-        for peer in table
+-            .cells
+-            .iter()
++        for peer in crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -280,2 +276 @@ impl LayoutEngine {
+-        let lower_bound: i64 = table
+-            .get_raw_row_heights()
++        let lower_bound: i64 = crate::renderer::layout::table_rows::raw_row_heights(table)
+@@ -309,3 +304 @@ impl LayoutEngine {
+-        let cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let cells: Vec<_> = self.cells_starting_on_row(table, row)
+--- a/src/renderer/layout/table_layout/stored_span_content.rs
++++ b/src/renderer/layout/table_layout/stored_span_content.rs
+@@ -155,3 +155 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::span_cells(table)
+@@ -518,3 +516 @@ impl LayoutEngine {
+-        let has_single_row_cells = table
+-            .cells
+-            .iter()
++        let has_single_row_cells = self.cells_starting_on_row(table, row)
+--- a/src/renderer/layout/table_layout/stored_span_reservation.rs
++++ b/src/renderer/layout/table_layout/stored_span_reservation.rs
+@@ -58,3 +58,2 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        // A cell that crosses end_row spans rows.
++        self.spanning_cells(table)
+--- a/src/renderer/layout/table_layout/stored_span_row_owner.rs
++++ b/src/renderer/layout/table_layout/stored_span_row_owner.rs
+@@ -103 +103 @@ impl LayoutEngine {
+-        let rows = table.get_raw_row_heights();
++        let rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+@@ -181,3 +181 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+--- a/src/renderer/layout/table_layout/stored_terminal_row_frame.rs
++++ b/src/renderer/layout/table_layout/stored_terminal_row_frame.rs
+@@ -84,3 +84 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::span_cells(table)
+@@ -126,3 +124 @@ impl LayoutEngine {
+-            || !table
+-                .cells
+-                .iter()
++            || !self.cells_starting_on_row(table, row)
+@@ -135,3 +131 @@ impl LayoutEngine {
+-        table
+-            .cells
+-            .iter()
++        crate::renderer::layout::table_rows::covering_cells(table, row)
+@@ -209,3 +203 @@ impl LayoutEngine {
+-            && table
+-                .cells
+-                .iter()
++            && self.cells_starting_on_row(table, row)
+@@ -270,3 +262 @@ impl LayoutEngine {
+-        let ordinary: Vec<_> = table
+-            .cells
+-            .iter()
++        let ordinary: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -302 +292 @@ impl LayoutEngine {
+-        for cell in table.cells.iter().filter(|cell| {
++        for cell in crate::renderer::layout::table_rows::covering_cells(table, row).filter(|cell| {
+--- a/src/renderer/layout/table_layout/stored_text_frame_owner.rs
++++ b/src/renderer/layout/table_layout/stored_text_frame_owner.rs
+@@ -324 +324 @@ fn source_rows_before_hu(table: &Table, end_row: u16) -> Option<i64> {
+-        for peer in table.cells.iter().filter(|peer| peer.row == row) {
++        for peer in crate::renderer::layout::table_rows::row_cells(table, usize::from(row)).filter(|peer| peer.row == row) {
+--- a/src/renderer/layout/table_layout/stored_wrapper_prefix.rs
++++ b/src/renderer/layout/table_layout/stored_wrapper_prefix.rs
+@@ -46,3 +46 @@ impl LayoutEngine {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+@@ -195,3 +193 @@ impl LayoutEngine {
+-        let mut row_cells: Vec<&crate::model::table::Cell> = table
+-            .cells
+-            .iter()
++        let mut row_cells: Vec<&crate::model::table::Cell> = self.cells_starting_on_row(table, row)
+--- a/src/renderer/layout/table_layout/stored_zero_origin.rs
++++ b/src/renderer/layout/table_layout/stored_zero_origin.rs
+@@ -30,3 +30 @@ impl LayoutEngine {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
+@@ -61,4 +59,2 @@ impl LayoutEngine {
+-        let mut cells: Vec<_> = table
+-            .cells
+-            .iter()
+-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++        let mut cells: Vec<_> = self.cells_starting_on_row(table, row)
++            .filter(|cell| cell.row_span == 1)
+@@ -126,3 +122 @@ impl LayoutEngine {
+-        for cell in table
+-            .cells
+-            .iter()
++        for cell in self.cells_starting_on_row(table, row)
+@@ -272 +266 @@ impl LayoutEngine {
+-        let rows = table.get_raw_row_heights();
++        let rows = crate::renderer::layout::table_rows::raw_row_heights(table);
+--- a/src/renderer/layout/table_partial.rs
++++ b/src/renderer/layout/table_partial.rs
+@@ -528,3 +528 @@ pub(crate) fn resumes_inside_own_start_row(
+-                && !table
+-                    .cells
+-                    .iter()
++                && !crate::renderer::layout::table_rows::row_cells(table, start_row)
+@@ -577,3 +575 @@ fn single_row_cut_index(
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, usize::from(cell.row))
+@@ -6954 +6950 @@ cell_y + pad_top + match cell.vertical_align {
+-            let in_row_block = table.cells.iter().any(|other| {
++            let in_row_block = crate::renderer::layout::table_rows::span_cells(table).any(|other| {
+@@ -7725 +7721 @@ cell_y + pad_top + match cell.vertical_align {
+-                        && table.cells.iter().any(|cell| {
++                        && crate::renderer::layout::table_rows::row_cells(table, header_rows).any(|cell| {
+@@ -7858 +7854 @@ cell_y + pad_top + match cell.vertical_align {
+-                let rowspan_touched = table.cells.iter().any(|c| {
++                let rowspan_touched = crate::renderer::layout::table_rows::covering_cells(table, r).any(|c| {
+@@ -7921,3 +7917 @@ cell_y + pad_top + match cell.vertical_align {
+-                    let mut rcells: Vec<&crate::model::table::Cell> = table
+-                        .cells
+-                        .iter()
++                    let mut rcells: Vec<&crate::model::table::Cell> = crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -8024 +8018 @@ cell_y + pad_top + match cell.vertical_align {
+-                    for c in table.cells.iter().filter(|c| {
++                    for c in crate::renderer::layout::table_rows::span_cells(table).filter(|c| {
+@@ -8233 +8227 @@ cell_y + pad_top + match cell.vertical_align {
+-            table.cells.iter().enumerate().find(|(_, cell)| {
++            crate::renderer::layout::table_rows::numbered_row_cells(table, header_count).find(|(_, cell)| {
+@@ -8649,3 +8643 @@ cell_y + pad_top + match cell.vertical_align {
+-            let stored_cell_spans_page_box = table
+-                .cells
+-                .iter()
++            let stored_cell_spans_page_box = crate::renderer::layout::table_rows::row_cells(table, last)
+@@ -9114 +9106 @@ cell_y + pad_top + match cell.vertical_align {
+-                        table.get_raw_row_heights().get(fold_row).is_some_and(|&declared| {
++                        crate::renderer::layout::table_rows::raw_row_heights(table).get(fold_row).is_some_and(|&declared| {
+@@ -9227 +9219 @@ cell_y + pad_top + match cell.vertical_align {
+-                for cell in table.cells.iter().filter(|c| c.row as usize == fold_row) {
++                for cell in crate::renderer::layout::table_rows::row_cells(table, fold_row).filter(|c| c.row as usize == fold_row) {
+@@ -9329,3 +9321 @@ cell_y + pad_top + match cell.vertical_align {
+-                        let end_cell = table
+-                            .cells
+-                            .iter()
++                        let end_cell = crate::renderer::layout::table_rows::row_cells(table, usize::from(zone.end_row))
+@@ -9406 +9396 @@ cell_y + pad_top + match cell.vertical_align {
+-                        let has_new_owner = table.cells.iter().any(|cell| {
++                        let has_new_owner = crate::renderer::layout::table_rows::row_cells(table, row).any(|cell| {
+--- a/src/renderer/layout/table_rows.rs
++++ b/src/renderer/layout/table_rows.rs
+@@ -6 +6 @@
+-use crate::model::table::Table;
++use crate::model::table::{Cell, RowCellFrame, Table};
+@@ -7,0 +8 @@ use crate::model::HwpUnit;
++use crate::renderer::height_measurer::{MeasuredCell, MeasuredTable};
+@@ -12,4 +13,32 @@ use std::sync::{Arc, OnceLock, Weak};
+-#[derive(Default)]
+-struct RowMembers {
+-    starting: Vec<usize>,
+-    single_by_column: Vec<usize>,
++/// why-hwp: the cells of each row, one after another in one list. A long table is indexed
++/// again for every page, so the index makes no allocation for a row.
++struct RowLists {
++    ends: Vec<usize>,
++    cells: Vec<usize>,
++}
++
++impl RowLists {
++    /// `cells` names (cell index, row) in the order the lists keep.
++    fn new(rows: usize, cells: impl Iterator<Item = (usize, usize)> + Clone) -> Self {
++        let mut ends = vec![0usize; rows + 1];
++        for (_, row) in cells.clone() {
++            ends[row + 1] += 1;
++        }
++        for row in 0..rows {
++            ends[row + 1] += ends[row];
++        }
++        let mut next = ends.clone();
++        let mut list = vec![0usize; ends[rows]];
++        for (index, row) in cells {
++            list[next[row]] = index;
++            next[row] += 1;
++        }
++        Self { ends, cells: list }
++    }
++
++    fn get(&self, row: usize) -> &[usize] {
++        match (self.ends.get(row), self.ends.get(row.saturating_add(1))) {
++            (Some(&start), Some(&end)) => &self.cells[start..end],
++            _ => &[],
++        }
++    }
+@@ -17,0 +47,2 @@ struct RowMembers {
++type ClosingFrames = Arc<Vec<Option<Vec<RowCellFrame>>>>;
++
+@@ -19 +50,2 @@ struct RowIndex {
+-    rows: HashMap<usize, RowMembers>,
++    starting: RowLists,
++    single_by_column: RowLists,
+@@ -20,0 +53,2 @@ struct RowIndex {
++    complete_column_grid: OnceLock<bool>,
++    stored_column_frame: OnceLock<bool>,
+@@ -21,0 +56 @@ struct RowIndex {
++    closing_frames: OnceLock<ClosingFrames>,
+@@ -30,12 +65,24 @@ impl RowIndex {
+-        let mut rows = HashMap::<usize, RowMembers>::new();
+-        let mut spanning = Vec::new();
+-        for (index, cell) in table.cells.iter().enumerate() {
+-            let row = rows.entry(usize::from(cell.row)).or_default();
+-            row.starting.push(index);
+-            if cell.row_span == 1 {
+-                row.single_by_column.push(index);
+-            } else if cell.row_span > 1 {
+-                spanning.push(index);
+-            }
+-        }
+-        for row in rows.values_mut() {
++        let rows = table
++            .cells
++            .iter()
++            .map(|cell| usize::from(cell.row) + 1)
++            .max()
++            .unwrap_or(0);
++        let starting = RowLists::new(
++            rows,
++            table
++                .cells
++                .iter()
++                .enumerate()
++                .map(|(index, cell)| (index, usize::from(cell.row))),
++        );
++        let mut single_by_column = RowLists::new(
++            rows,
++            table
++                .cells
++                .iter()
++                .enumerate()
++                .filter(|(_, cell)| cell.row_span == 1)
++                .map(|(index, cell)| (index, usize::from(cell.row))),
++        );
++        for row in 0..rows {
+@@ -43,2 +90,2 @@ impl RowIndex {
+-            row.single_by_column
+-                .sort_by_key(|&index| table.cells[index].col);
++            let (start, end) = (single_by_column.ends[row], single_by_column.ends[row + 1]);
++            single_by_column.cells[start..end].sort_by_key(|&index| table.cells[index].col);
+@@ -45,0 +93,7 @@ impl RowIndex {
++        let spanning = table
++            .cells
++            .iter()
++            .enumerate()
++            .filter(|(_, cell)| cell.row_span > 1)
++            .map(|(index, _)| index)
++            .collect();
+@@ -47 +101,2 @@ impl RowIndex {
+-            rows,
++            starting,
++            single_by_column,
+@@ -48,0 +104,2 @@ impl RowIndex {
++            complete_column_grid: OnceLock::new(),
++            stored_column_frame: OnceLock::new(),
+@@ -49,0 +107 @@ impl RowIndex {
++            closing_frames: OnceLock::new(),
+@@ -67 +125,190 @@ impl Drop for TableRows<'_> {
+-    fn drop(&mut self) {}
++    fn drop(&mut self) {
++        // why-hwp: the last owner takes the entry away. Without this a freed address would
++        // keep a dead entry; it is never read, since its Weak cannot be upgraded.
++        if Arc::strong_count(&self.index) == 1 {
++            let key = self.table as *const Table as usize;
++            let _ = OPEN.try_with(|open| open.borrow_mut().remove(&key));
++        }
++    }
++}
++
++thread_local! {
++    /// why-hwp: the indexes open on this thread, for the functions that have a table but no
++    /// layout engine. An index holds only facts of its table, so engines share it.
++    ///
++    /// The key is the table's address. That is sound for the reason the module names: an
++    /// entry can be upgraded only while a `TableRows` lives, and that borrows the table, so
++    /// the table is neither changed, moved nor freed. `Table` has no interior mutability but
++    /// `layout_page_break_cache`, which the index does not read.
++    static OPEN: RefCell<HashMap<usize, Weak<RowIndex>>> = RefCell::new(HashMap::new());
++}
++
++fn open_index(table: &Table) -> Option<Arc<RowIndex>> {
++    let key = table as *const Table as usize;
++    OPEN.with(|open| open.borrow().get(&key)?.upgrade())
++}
++
++/// why-hwp: keeps the rows of `table` indexed for as long as the result lives.
++pub(crate) fn open_rows(table: &Table) -> TableRows<'_> {
++    let index = open_index(table).unwrap_or_else(|| {
++        let index = Arc::new(RowIndex::new(table));
++        let key = table as *const Table as usize;
++        OPEN.with(|open| open.borrow_mut().insert(key, Arc::downgrade(&index)));
++        index
++    });
++    TableRows { table, index }
++}
++
++/// The cells the open index lists for `row`, or the spanning ones when `row` is `None`. With no
++/// open index, the cells of the table that `keep` accepts.
++#[derive(Clone)]
++struct Members<'a, K> {
++    table: &'a Table,
++    index: Option<Arc<RowIndex>>,
++    row: Option<usize>,
++    next: usize,
++    keep: K,
++}
++
++impl<'a, K: Fn(&Cell) -> bool> Iterator for Members<'a, K> {
++    type Item = (usize, &'a Cell);
++
++    fn next(&mut self) -> Option<Self::Item> {
++        if let Some(index) = &self.index {
++            let list = match self.row {
++                Some(row) => index.starting.get(row),
++                None => &index.spanning,
++            };
++            let &cell = list.get(self.next)?;
++            self.next += 1;
++            return Some((cell, &self.table.cells[cell]));
++        }
++        loop {
++            let cell = self.next;
++            let found = self.table.cells.get(cell)?;
++            self.next += 1;
++            if (self.keep)(found) {
++                return Some((cell, found));
++            }
++        }
++    }
++}
++
++/// why-hwp: `table.cells` with its indexes, only the cells that start on `row`, in order.
++/// With an open index of the table this does not look at the other rows.
++pub(crate) fn numbered_row_cells(
++    table: &Table,
++    row: usize,
++) -> impl Iterator<Item = (usize, &Cell)> + Clone + '_ {
++    Members {
++        table,
++        index: open_index(table),
++        row: Some(row),
++        next: 0,
++        keep: move |cell: &Cell| usize::from(cell.row) == row,
++    }
++}
++
++/// why-hwp: the cells that start on `row`, in the order of `table.cells`.
++pub(crate) fn row_cells(table: &Table, row: usize) -> impl Iterator<Item = &Cell> + Clone + '_ {
++    numbered_row_cells(table, row).map(|(_, cell)| cell)
++}
++
++/// why-hwp: the cells of more than one row with their indexes, in order.
++pub(crate) fn numbered_span_cells(
++    table: &Table,
++) -> impl Iterator<Item = (usize, &Cell)> + Clone + '_ {
++    Members {
++        table,
++        index: open_index(table),
++        row: None,
++        next: 0,
++        keep: |cell: &Cell| cell.row_span > 1,
++    }
++}
++
++/// why-hwp: the cells of more than one row, in the order of `table.cells`.
++pub(crate) fn span_cells(table: &Table) -> impl Iterator<Item = &Cell> + Clone + '_ {
++    numbered_span_cells(table).map(|(_, cell)| cell)
++}
++
++/// why-hwp: the cells that cover `row` with their indexes, in order.
++pub(crate) fn numbered_covering_cells(
++    table: &Table,
++    row: usize,
++) -> impl Iterator<Item = (usize, &Cell)> + Clone + '_ {
++    let mut found: Vec<usize> = numbered_row_cells(table, row)
++        .filter(|(_, cell)| cell.row_span == 1)
++        .chain(numbered_span_cells(table).filter(move |(_, cell)| {
++            let first = usize::from(cell.row);
++            first <= row && row < first + usize::from(cell.row_span)
++        }))
++        .map(|(index, _)| index)
++        .collect();
++    found.sort_unstable();
++    found.into_iter().map(|index| (index, &table.cells[index]))
++}
++
++/// why-hwp: the cells that cover `row`, in the order of `table.cells`.
++pub(crate) fn covering_cells(
++    table: &Table,
++    row: usize,
++) -> impl Iterator<Item = &Cell> + Clone + '_ {
++    numbered_covering_cells(table, row).map(|(_, cell)| cell)
++}
++
++/// why-hwp: [`Table::get_raw_row_heights`], worked out once while an index is open.
++pub(crate) fn raw_row_heights(table: &Table) -> Arc<Vec<HwpUnit>> {
++    match open_index(table) {
++        Some(index) => Arc::clone(
++            index
++                .raw_heights
++                .get_or_init(|| Arc::new(table.get_raw_row_heights())),
++        ),
++        None => Arc::new(table.get_raw_row_heights()),
++    }
++}
++
++/// why-hwp: [`Table::closing_row_frames`], worked out once while an index is open.
++pub(crate) fn closing_row_frames(table: &Table) -> ClosingFrames {
++    match open_index(table) {
++        Some(index) => Arc::clone(
++            index
++                .closing_frames
++                .get_or_init(|| Arc::new(table.closing_row_frames())),
++        ),
++        None => Arc::new(table.closing_row_frames()),
++    }
++}
++
++/// why-hwp: the indexes of the tables in the body of a document, kept open so that the pages
++/// of a long table share one. It borrows the document, as [`TableRows`] requires.
++pub struct IndexedTables<'a> {
++    _rows: Vec<TableRows<'a>>,
++}
++
++pub(crate) fn index_body_tables(document: &crate::model::document::Document) -> IndexedTables<'_> {
++    let paragraphs = document.sections.iter().flat_map(|section| &section.paragraphs);
++    let tables = paragraphs
++        .flat_map(|paragraph| &paragraph.controls)
++        .filter_map(|control| match control {
++            crate::model::control::Control::Table(table) => Some(open_rows(table)),
++            _ => None,
++        });
++    IndexedTables { _rows: tables.collect() }
++}
++
++/// why-hwp: `solve(table)`, worked out once while an index is open.
++pub(crate) fn complete_column_grid(table: &Table, solve: impl FnOnce(&Table) -> bool) -> bool {
++    match open_index(table) {
++        Some(index) => *index.complete_column_grid.get_or_init(|| solve(table)),
++        None => solve(table),
++    }
++}
++
++/// why-hwp: `solve(table)`, worked out once while an index is open.
++pub(crate) fn stored_column_frame(table: &Table, solve: impl FnOnce(&Table) -> bool) -> bool {
++    match open_index(table) {
++        Some(index) => *index.stored_column_frame.get_or_init(|| solve(table)),
++        None => solve(table),
++    }
+@@ -72,4 +319 @@ impl TableRows<'_> {
+-        self.index
+-            .rows
+-            .get(&row)
+-            .map_or(&[], |members| &members.starting)
++        self.index.starting.get(row)
+@@ -79,4 +323 @@ impl TableRows<'_> {
+-        self.index
+-            .rows
+-            .get(&row)
+-            .map_or(&[], |members| &members.single_by_column)
++        self.index.single_by_column.get(row)
+@@ -150 +391 @@ impl TableRowIndexCache {
+-        let index = Arc::new(RowIndex::new(table));
++        let rows = open_rows(table);
+@@ -153,2 +394,2 @@ impl TableRowIndexCache {
+-            .insert(table as *const Table as usize, Arc::downgrade(&index));
+-        TableRows { table, index }
++            .insert(table as *const Table as usize, Arc::downgrade(&rows.index));
++        rows
+@@ -160,0 +402,113 @@ impl TableRowIndexCache {
++
++struct MeasuredIndex {
++    starting: RowLists,
++    spanning: Vec<usize>,
++}
++
++/// why-hwp: keeps the rows of a measured table indexed. It borrows the measurement, so the
++/// address it is filed under names the same unchanged cells for as long as it lives.
++pub(crate) struct MeasuredRows<'a> {
++    measured: &'a MeasuredTable,
++    index: Arc<MeasuredIndex>,
++}
++
++impl Drop for MeasuredRows<'_> {
++    fn drop(&mut self) {
++        if Arc::strong_count(&self.index) == 1 {
++            let key = self.measured as *const MeasuredTable as usize;
++            let _ = OPEN_MEASURED.try_with(|open| open.borrow_mut().remove(&key));
++        }
++    }
++}
++
++thread_local! {
++    /// As [`OPEN`], for measured tables. `MeasuredTable` has no interior mutability.
++    static OPEN_MEASURED: RefCell<HashMap<usize, Weak<MeasuredIndex>>> =
++        RefCell::new(HashMap::new());
++}
++
++fn open_measured_index(measured: &MeasuredTable) -> Option<Arc<MeasuredIndex>> {
++    let key = measured as *const MeasuredTable as usize;
++    OPEN_MEASURED.with(|open| open.borrow().get(&key)?.upgrade())
++}
++
++pub(crate) fn measured_rows_scope(measured: &MeasuredTable) -> MeasuredRows<'_> {
++    let index = open_measured_index(measured).unwrap_or_else(|| {
++        let cells = &measured.cells;
++        let rows = cells.iter().map(|cell| cell.row + 1).max().unwrap_or(0);
++        Arc::new(MeasuredIndex {
++            starting: RowLists::new(
++                rows,
++                cells.iter().enumerate().map(|(index, cell)| (index, cell.row)),
++            ),
++            spanning: cells
++                .iter()
++                .enumerate()
++                .filter(|(_, cell)| cell.row_span > 1)
++                .map(|(index, _)| index)
++                .collect(),
++        })
++    });
++    OPEN_MEASURED.with(|open| {
++        open.borrow_mut().insert(
++            measured as *const MeasuredTable as usize,
++            Arc::downgrade(&index),
++        )
++    });
++    MeasuredRows { measured, index }
++}
++
++/// why-hwp: the measured cells that start on `row`, in the order of `measured.cells`.
++pub(crate) fn measured_row_cells(
++    measured: &MeasuredTable,
++    row: usize,
++) -> impl Iterator<Item = &MeasuredCell> + Clone + '_ {
++    let index = open_measured_index(measured);
++    let mut next = 0;
++    std::iter::from_fn(move || {
++        if let Some(index) = &index {
++            let &cell = index.starting.get(row).get(next)?;
++            next += 1;
++            return Some(&measured.cells[cell]);
++        }
++        loop {
++            let cell = measured.cells.get(next)?;
++            next += 1;
++            if cell.row == row {
++                return Some(cell);
++            }
++        }
++    })
++}
++
++/// why-hwp: the measured cells that cover `row`, in the order of `measured.cells`.
++pub(crate) fn measured_covering_cells(
++    measured: &MeasuredTable,
++    row: usize,
++) -> impl Iterator<Item = &MeasuredCell> + Clone + '_ {
++    let covers = move |cell: &MeasuredCell| cell.row <= row && row < cell.row + cell.row_span;
++    let found: Vec<usize> = match open_measured_index(measured) {
++        Some(index) => {
++            let mut found: Vec<usize> = index
++                .starting
++                .get(row)
++                .iter()
++                .copied()
++                .filter(|&cell| measured.cells[cell].row_span == 1)
++                .chain(
++                    index
++                        .spanning
++                        .iter()
++                        .copied()
++                        .filter(|&cell| covers(&measured.cells[cell])),
++                )
++                .collect();
++            found.sort_unstable();
++            found
++        }
++        None => (0..measured.cells.len())
++            .filter(|&cell| covers(&measured.cells[cell]))
++            .collect(),
++    };
++    found.into_iter().map(|cell| &measured.cells[cell])
++}
+--- a/src/renderer/render_normalization.rs
++++ b/src/renderer/render_normalization.rs
+@@ -480,3 +480 @@ impl RenderNormalizationOverlay {
+-        let Some(cell) = table
+-            .cells
+-            .iter()
++        let Some(cell) = crate::renderer::layout::table_rows::row_cells(table, usize::from(source_cell.row))
+@@ -807 +805,10 @@ impl RenderNormalizationOverlay {
+-        table.cells.iter().any(|cell| {
++        // why-hwp: with no record of the table no cell of it is reflowed. Do not look
++        // through every cell of a long table for each of its rows.
++        let key = table as *const Table as usize;
++        if !self.rebased_table_frames_by_pointer.contains(&key)
++            && !self.rendered_cell_frame_changes.contains_key(&key)
++            && !self.table_text_reflowed(table)
++        {
++            return false;
++        }
++        crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+@@ -876 +883 @@ fn stored_first_cell_line_says_shrunk(
+-    let Some(cell) = table.cells.iter().find(|c| c.row == 0 && c.col == 0) else {
++    let Some(cell) = crate::renderer::layout::table_rows::row_cells(table, 0).find(|c| c.row == 0 && c.col == 0) else {
+--- a/src/renderer/stored_float_anchor.rs
++++ b/src/renderer/stored_float_anchor.rs
+@@ -711,3 +711 @@ pub(crate) fn stored_truncated_head_row_hu(table: &Table) -> Option<i32> {
+-    let mut head_cells = table
+-        .cells
+-        .iter()
++    let mut head_cells = crate::renderer::layout::table_rows::row_cells(table, 0)
+--- a/src/renderer/table_row_frame.rs
++++ b/src/renderer/table_row_frame.rs
+@@ -39,3 +39 @@ pub(crate) fn fit_staggered_rowspan_height(
+-    let starts_at_top = table
+-        .cells
+-        .iter()
++    let starts_at_top = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -43 +41 @@ pub(crate) fn fit_staggered_rowspan_height(
+-    let ends_at_bottom = table.cells.iter().any(|cell| {
++    let ends_at_bottom = crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -96 +94 @@ pub(crate) fn project_first_rowspan_frame(
+-        || !table.cells.iter().any(|cell| cell.row_span > 1)
++        || !crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1)
+@@ -518,3 +516 @@ pub(crate) fn declared_tail_row_height(
+-    let declared_tail = table
+-        .cells
+-        .iter()
++    let declared_tail = crate::renderer::layout::table_rows::row_cells(table, last_row)
+@@ -578 +574 @@ pub(crate) fn declared_tail_row_height(
+-            && table.cells.iter().any(|cell| {
++            && crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+--- a/src/renderer/typeset.rs
++++ b/src/renderer/typeset.rs
+@@ -458,3 +458 @@ fn row_has_stored_same_vpos_split_signal(table: &crate::model::table::Table, row
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -485,3 +483 @@ fn row_has_stored_cross_paragraph_zero_reset(
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -536,3 +532 @@ pub(crate) fn is_reparsed_single_column_cell_split_row(
+-    let mut row_cells = table
+-        .cells
+-        .iter()
++    let mut row_cells = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -2045 +2039 @@ fn is_two_row_picture_caption_rowbreak_table(table: &crate::model::table::Table)
+-    let has_picture = table.cells.iter().any(|cell| {
++    let has_picture = crate::renderer::layout::table_rows::row_cells(table, 0).any(|cell| {
+@@ -2053,3 +2047 @@ fn is_two_row_picture_caption_rowbreak_table(table: &crate::model::table::Table)
+-    let has_caption_text = table
+-        .cells
+-        .iter()
++    let has_caption_text = crate::renderer::layout::table_rows::row_cells(table, 1)
+@@ -2162,3 +2154 @@ fn rowbreak_row_has_internal_saved_vpos_reset(
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+--- a/src/renderer/typeset/controls/decoration_table.rs
++++ b/src/renderer/typeset/controls/decoration_table.rs
+@@ -80 +80 @@ fn row_contains_cell_overlay(table: &Table, row: usize) -> bool {
+-    table.cells.iter().any(|cell| {
++    crate::renderer::layout::table_rows::row_cells(table, row).any(|cell| {
+--- a/src/renderer/typeset/controls/decoration_table/row_fragment.rs
++++ b/src/renderer/typeset/controls/decoration_table/row_fragment.rs
+@@ -21 +21 @@ pub(super) fn query(
+-        || table.cells.iter().any(|cell| {
++        || crate::renderer::layout::table_rows::covering_cells(table, row).any(|cell| {
+--- a/src/renderer/typeset/controls/tac_flow.rs
++++ b/src/renderer/typeset/controls/tac_flow.rs
+@@ -50,3 +50 @@ impl<'a> TacFlowQuery<'a> {
+-            table
+-                .cells
+-                .iter()
++            crate::renderer::layout::table_rows::row_cells(table, current.row)
+--- a/src/renderer/typeset/table/block/entry.rs
++++ b/src/renderer/typeset/table/block/entry.rs
+@@ -1571 +1571 @@ impl TypesetEngine {
+-            let has_rowspan = table.cells.iter().any(|cell| cell.row_span > 1);
++            let has_rowspan = crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1);
+--- a/src/renderer/typeset/table/block/prepare.rs
++++ b/src/renderer/typeset/table/block/prepare.rs
+@@ -136,0 +137 @@ impl TypesetEngine {
++        let _measured_rows = crate::renderer::layout::table_rows::measured_rows_scope(mt);
+@@ -355,3 +356 @@ impl TypesetEngine {
+-                    || table
+-                        .cells
+-                        .iter()
++                    || crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -1453,3 +1452 @@ impl TypesetEngine {
+-                && row_geometry_table
+-                    .cells
+-                    .iter()
++                && crate::renderer::layout::table_rows::row_cells(row_geometry_table, 0)
+--- a/src/renderer/typeset/table/block/whole_fit.rs
++++ b/src/renderer/typeset/table/block/whole_fit.rs
+@@ -662,3 +662 @@ impl TypesetEngine {
+-        let has_leading_rowspan_band = table
+-            .cells
+-            .iter()
++        let has_leading_rowspan_band = crate::renderer::layout::table_rows::row_cells(table, 0)
+--- a/src/renderer/typeset/table/continuation/fragment/budget.rs
++++ b/src/renderer/typeset/table/continuation/fragment/budget.rs
+@@ -745 +745 @@ impl TypesetEngine {
+-                native_source_frame && table.cells.iter().any(|cell| cell.row_span > 1);
++                native_source_frame && crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1);
+@@ -1926 +1926 @@ impl TypesetEngine {
+-                || table.cells.iter().any(|cell| {
++                || crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -1973 +1973 @@ impl TypesetEngine {
+-                || table.cells.iter().any(|cell| {
++                || crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -1997,3 +1997 @@ impl TypesetEngine {
+-            for cell in table
+-                .cells
+-                .iter()
++            for cell in crate::renderer::layout::table_rows::row_cells(table, row)
+--- a/src/renderer/typeset/table/continuation/fragment/emit.rs
++++ b/src/renderer/typeset/table/continuation/fragment/emit.rs
+@@ -43 +43 @@ impl TypesetEngine {
+-        let table_footnotes_follow_terminal = table.cells.iter().any(|cell| cell.row_span > 1);
++        let table_footnotes_follow_terminal = crate::renderer::layout::table_rows::span_cells(table).any(|cell| cell.row_span > 1);
+@@ -1550 +1550 @@ impl TypesetEngine {
+-                    && table.cells.iter().any(|cell| {
++                    && crate::renderer::layout::table_rows::row_cells(table, cursor_row).any(|cell| {
+@@ -2018 +2018 @@ impl TypesetEngine {
+-        let span_has_following_rows = row_geometry_table.cells.iter().any(|cell| {
++        let span_has_following_rows = crate::renderer::layout::table_rows::span_cells(row_geometry_table).any(|cell| {
+@@ -2168 +2168 @@ impl TypesetEngine {
+-            && (row_geometry_table.cells.iter().any(|cell| {
++            && (crate::renderer::layout::table_rows::span_cells(row_geometry_table).any(|cell| {
+@@ -2287 +2287 @@ impl TypesetEngine {
+-                let span_crosses_end = row_geometry_table.cells.iter().any(|cell| {
++                let span_crosses_end = crate::renderer::layout::table_rows::span_cells(row_geometry_table).any(|cell| {
+@@ -2348 +2348 @@ impl TypesetEngine {
+-                let block_ends_at_cut = row_geometry_table.cells.iter().any(|cell| {
++                let block_ends_at_cut = crate::renderer::layout::table_rows::span_cells(row_geometry_table).any(|cell| {
+@@ -2422,3 +2422 @@ impl TypesetEngine {
+-                    let row_cell_count = table
+-                        .cells
+-                        .iter()
++                    let row_cell_count = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -2461,2 +2459 @@ impl TypesetEngine {
+-                    let declared = table
+-                        .get_raw_row_heights()
++                    let declared = crate::renderer::layout::table_rows::raw_row_heights(table)
+@@ -3086 +3083 @@ impl TypesetEngine {
+-                let source = table.cells.iter().find(|cell| {
++                let source = crate::renderer::layout::table_rows::row_cells(table, bs).find(|cell| {
+@@ -3145 +3142 @@ impl TypesetEngine {
+-        let crossing_span_owns_tail = table.cells.iter().any(|cell| {
++        let crossing_span_owns_tail = crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -3356 +3353 @@ impl TypesetEngine {
+-                let raw = *table.get_raw_row_heights().get(end_row.checked_sub(1)?)?;
++                let raw = *crate::renderer::layout::table_rows::raw_row_heights(table).get(end_row.checked_sub(1)?)?;
+@@ -3420,3 +3417 @@ impl TypesetEngine {
+-                let cells: Vec<_> = table
+-                    .cells
+-                    .iter()
++                let cells: Vec<_> = crate::renderer::layout::table_rows::covering_cells(table, row)
+@@ -3505,3 +3500 @@ impl TypesetEngine {
+-                table
+-                    .cells
+-                    .iter()
++                crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -3514 +3507 @@ impl TypesetEngine {
+-            let span_ends_on_row = table.cells.iter().any(|cell| {
++            let span_ends_on_row = crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -3522,3 +3515 @@ impl TypesetEngine {
+-            let row_cells_are_plain_text = table
+-                .cells
+-                .iter()
++            let row_cells_are_plain_text = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -3531,3 +3522 @@ impl TypesetEngine {
+-                    table
+-                        .cells
+-                        .iter()
++                    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -3557 +3546 @@ impl TypesetEngine {
+-                let declared = *table.get_raw_row_heights().get(row)?;
++                let declared = *crate::renderer::layout::table_rows::raw_row_heights(table).get(row)?;
+--- a/src/renderer/typeset/table/continuation/fragment/physical_rows.rs
++++ b/src/renderer/typeset/table/continuation/fragment/physical_rows.rs
+@@ -22,3 +22 @@ pub(super) fn declared_row_height(table: &crate::model::table::Table, row: usize
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -37,3 +35 @@ pub(super) fn row_cells_hold_only_text_lines(
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -125 +121 @@ impl TypesetEngine {
+-        let cells = table.cells.iter().filter(|cell| {
++        let cells = crate::renderer::layout::table_rows::covering_cells(table, row).filter(|cell| {
+@@ -376,4 +372 @@ impl TypesetEngine {
+-        let span_share = table
+-            .cells
+-            .iter()
+-            .enumerate()
++        let span_share = crate::renderer::layout::table_rows::numbered_covering_cells(table, row)
+@@ -480,3 +473 @@ impl TypesetEngine {
+-        let slack = table
+-            .cells
+-            .iter()
++        let slack = crate::renderer::layout::table_rows::span_cells(table)
+@@ -777,3 +768 @@ impl TypesetEngine {
+-        for cell in table
+-            .cells
+-            .iter()
++        for cell in crate::renderer::layout::table_rows::span_cells(table)
+@@ -844,3 +833 @@ impl TypesetEngine {
+-            let has_single_row_owner = table
+-                .cells
+-                .iter()
++            let has_single_row_owner = crate::renderer::layout::table_rows::row_cells(table, row)
+--- a/src/renderer/typeset/table/continuation/fragment/scan.rs
++++ b/src/renderer/typeset/table/continuation/fragment/scan.rs
+@@ -450,3 +450 @@ impl TypesetEngine {
+-                    && table
+-                        .cells
+-                        .iter()
++                    && crate::renderer::layout::table_rows::row_cells(table, end_row - 1)
+@@ -999,3 +997 @@ impl TypesetEngine {
+-            let minimum = row_geometry_table
+-                .cells
+-                .iter()
++            let minimum = crate::renderer::layout::table_rows::row_cells(row_geometry_table, row)
+--- a/src/renderer/typeset/table/continuation/step.rs
++++ b/src/renderer/typeset/table/continuation/step.rs
+@@ -31,0 +32,2 @@ impl TypesetEngine {
++        let _measured_rows =
++            crate::renderer::layout::table_rows::measured_rows_scope(source.measured_table);
+@@ -76,0 +79 @@ impl TypesetEngine {
++        let _measured_rows = crate::renderer::layout::table_rows::measured_rows_scope(mt);
+--- a/src/renderer/typeset/table/scan/block_fragment.rs
++++ b/src/renderer/typeset/table/scan/block_fragment.rs
+@@ -139 +139 @@ impl<'a> SelectedBlockCut<'a> {
+-        let source_frame = rows.table.cells.iter().find(|cell| {
++        let source_frame = crate::renderer::layout::table_rows::row_cells(rows.table, block.b_start).find(|cell| {
+@@ -149,4 +149,3 @@ impl<'a> SelectedBlockCut<'a> {
+-                rows.table
+-                    .cells
+-                    .iter()
+-                    .filter(|cell| cell.row as usize == row && cell.row_span == 1)
++                rows.layout_engine
++                    .cells_starting_on_row(rows.table, row)
++                    .filter(|cell| cell.row_span == 1)
+--- a/src/renderer/typeset/table/scan/row.rs
++++ b/src/renderer/typeset/table/scan/row.rs
+@@ -63 +63 @@ impl RowScanQuery<'_> {
+-            && table.cells.iter().any(|cell| {
++            && crate::renderer::layout::table_rows::span_cells(table).any(|cell| {
+@@ -106 +106 @@ impl RowScanQuery<'_> {
+-        let continues = rows.table.cells.iter().any(|cell| {
++        let continues = crate::renderer::layout::table_rows::span_cells(rows.table).any(|cell| {
+@@ -203 +203 @@ impl RowScanQuery<'_> {
+-        let has_prior_rowspan_cover = table.cells.iter().any(|c| {
++        let has_prior_rowspan_cover = crate::renderer::layout::table_rows::span_cells(table).any(|c| {
+@@ -206 +206 @@ impl RowScanQuery<'_> {
+-        let row_has_nested = table.cells.iter().any(|c| {
++        let row_has_nested = crate::renderer::layout::table_rows::row_cells(table, r).any(|c| {
+@@ -279,3 +279 @@ fn declared_row_height_px(table: &crate::model::table::Table, row: usize, dpi: f
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -289,3 +287 @@ fn row_content_is_line_units_only(table: &crate::model::table::Table, row: usize
+-    table
+-        .cells
+-        .iter()
++    crate::renderer::layout::table_rows::row_cells(table, row)
+--- a/src/renderer/typeset/table/scan/row_entry.rs
++++ b/src/renderer/typeset/table/scan/row_entry.rs
+@@ -32,3 +32 @@ fn terminal_note_cells(table: &Table, row: usize, styles: &ResolvedStyleSet) ->
+-    let mut cells = table
+-        .cells
+-        .iter()
++    let mut cells = crate::renderer::layout::table_rows::row_cells(table, row)
+@@ -190 +188 @@ impl RowEntryQuery<'_> {
+-            && table.cells.iter().any(|cell| {
++            && crate::renderer::layout::table_rows::row_cells(table, r).any(|cell| {
+--- a/src/renderer/typeset/table/scan/runner.rs
++++ b/src/renderer/typeset/table/scan/runner.rs
+@@ -64 +64 @@ impl TypesetEngine {
+-        for cell in table.cells.iter().filter(|cell| cell.row_span > 1) {
++        for cell in crate::renderer::layout::table_rows::span_cells(table).filter(|cell| cell.row_span > 1) {
+--- a/src/renderer/typeset/table/scan/runner/row_step.rs
++++ b/src/renderer/typeset/table/scan/runner/row_step.rs
+@@ -344,3 +344 @@ impl TypesetEngine {
+-                    let span_tail_records_page_reset = table
+-                        .cells
+-                        .iter()
++                    let span_tail_records_page_reset = crate::renderer::layout::table_rows::span_cells(table)
+@@ -388,3 +386 @@ impl TypesetEngine {
+-                        && table
+-                            .cells
+-                            .iter()
++                        && crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -444,3 +440 @@ impl TypesetEngine {
+-                    && table
+-                        .cells
+-                        .iter()
++                    && crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -453,3 +447 @@ impl TypesetEngine {
+-                    let ordinary_fit = table
+-                        .cells
+-                        .iter()
++                    let ordinary_fit = crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -465,3 +457 @@ impl TypesetEngine {
+-                    let span_records_page_reset = table
+-                        .cells
+-                        .iter()
++                    let span_records_page_reset = crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -551 +541 @@ impl TypesetEngine {
+-                        && table.cells.iter().filter(|cell| cell.row as usize == r).all(
++                        && crate::renderer::layout::table_rows::row_cells(table, r).filter(|cell| cell.row as usize == r).all(
+@@ -1265 +1255 @@ impl TypesetEngine {
+-                    && table.cells.iter().filter(|cell| cell.row as usize == r).all(|cell| {
++                    && crate::renderer::layout::table_rows::row_cells(table, r).filter(|cell| cell.row as usize == r).all(|cell| {
+@@ -1286 +1276 @@ impl TypesetEngine {
+-                    && !table.cells.iter().any(|cell| {
++                    && !crate::renderer::layout::table_rows::row_cells(table, r).any(|cell| {
+@@ -1937,3 +1927 @@ impl TypesetEngine {
+-                    let declared = table
+-                        .cells
+-                        .iter()
++                    let declared = crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -1978,3 +1966 @@ impl TypesetEngine {
+-                    for cell in table
+-                        .cells
+-                        .iter()
++                    for cell in crate::renderer::layout::table_rows::row_cells(table, r)
+@@ -2046 +2032 @@ impl TypesetEngine {
+-                let row_has_single_cell_nested = table.cells.iter().any(|cell| {
++                let row_has_single_cell_nested = crate::renderer::layout::table_rows::row_cells(table, r).any(|cell| {
+--- a/src/renderer/typeset/table/scan/source_frame.rs
++++ b/src/renderer/typeset/table/scan/source_frame.rs
+@@ -249,3 +249 @@ pub(in crate::renderer::typeset) fn row_stored_frame_height(
+-    for cell in table
+-        .cells
+-        .iter()
++    for cell in crate::renderer::layout::table_rows::row_cells(table, r)
