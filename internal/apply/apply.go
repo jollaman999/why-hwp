@@ -47,6 +47,9 @@ type Result struct {
 	// tracked: Hancom Office removes a memo outright even when it records
 	// changes.
 	Memos int
+	// MemosAdded is the number of memos added, replies included. They are
+	// not recorded as tracked changes.
+	MemosAdded int
 	// Rows is the number of table rows added. Adding a row is never
 	// tracked either: Hancom Office records no change for it.
 	Rows     int
@@ -79,6 +82,12 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 		if err := ed.run(&spec.Ops[i]); err != nil {
 			return nil, fmt.Errorf("%s: %w", spec.Ops[i].label(i), err)
 		}
+		if n := len(ed.newMemos); n > 0 && ed.newMemos[n-1].label == "" {
+			ed.newMemos[n-1].label = spec.Ops[i].label(i)
+		}
+	}
+	if err := ed.placeMemos(); err != nil {
+		return nil, err
 	}
 	for _, s := range ed.secs {
 		out, err := ed.render(s)
@@ -94,7 +103,7 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 			return nil, fmt.Errorf("%s: %w", headerName, err)
 		}
 	}
-	if len(ed.images) > 0 {
+	if len(ed.images) > 0 || ed.addsMemoLinks() {
 		if err := ed.updateManifest(); err != nil {
 			return nil, fmt.Errorf("%s: %w", hpfName, err)
 		}
@@ -114,7 +123,7 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 	if _, err := hwpx.Parse(zr2); err != nil {
 		return nil, fmt.Errorf("output check: %w", err)
 	}
-	res := &Result{Data: data, Ops: len(spec.Ops), Inserted: ed.nIns, Deleted: ed.nDel, Images: len(ed.images), Memos: ed.nMemo, Rows: ed.nRows}
+	res := &Result{Data: data, Ops: len(spec.Ops), Inserted: ed.nIns, Deleted: ed.nDel, Images: len(ed.images), Memos: ed.nMemo, MemosAdded: ed.nMemoAdd, Rows: ed.nRows}
 	if opt.Track {
 		res.AuthorID = ed.authorID
 	}
@@ -150,7 +159,11 @@ type editor struct {
 
 	rows map[*table][]rowInsert // rows added by insert_row
 
-	nIns, nDel, nMemo, nRows int
+	newMemos  []newMemo
+	memoLinks map[string]string // memo each reply answers, by id; nil until read
+	linkOrder []string          // replies in the order of the part
+
+	nIns, nDel, nMemo, nMemoAdd, nRows int
 }
 
 func (ed *editor) read(name string) ([]byte, error) {
@@ -322,6 +335,7 @@ func (ed *editor) resolve(loc string) (p *para, cell *container, err error) {
 
 // paraEdit is what the ops did to one paragraph.
 type paraEdit struct {
+	p       *para
 	ts      []*tcontent // parallel to para.ts
 	owner   string      // op that replaced or deleted the whole text
 	deleted bool        // removed without tracking
@@ -343,7 +357,7 @@ func (ed *editor) edit(p *para) (*paraEdit, error) {
 	if p.edit != nil {
 		return p.edit, nil
 	}
-	e := &paraEdit{runHead: map[int][]string{}, runTail: map[int][]string{}}
+	e := &paraEdit{p: p, runHead: map[int][]string{}, runTail: map[int][]string{}}
 	inDel := false
 	for _, ts := range p.ts {
 		atoms, err := parseT(string(p.sec.raw[ts.tagEnd:ts.contentEnd]))
@@ -804,6 +818,9 @@ func (ed *editor) run(o *Op) error {
 		e.dirty = true
 		return nil
 
+	case "add_memo":
+		return ed.addMemo(o)
+
 	case "insert_row":
 		return ed.insertRow(o)
 	}
@@ -1141,6 +1158,9 @@ func (ed *editor) renderT(pfx string, tc *tcontent) string {
 	}
 	open := 0
 	for i, a := range tc.atoms {
+		for _, x := range a.pre {
+			b.WriteString(x)
+		}
 		switch {
 		case a.mark:
 			if open == 0 {
@@ -1149,7 +1169,7 @@ func (ed *editor) renderT(pfx string, tc *tcontent) string {
 				b.WriteString(ed.deleteBegin(pfx, open))
 			}
 			b.WriteString(a.raw)
-			if i == len(tc.atoms)-1 || !tc.atoms[i+1].mark || len(a.after) > 0 {
+			if i == len(tc.atoms)-1 || !tc.atoms[i+1].mark || len(a.after)+len(a.post)+len(tc.atoms[i+1].pre) > 0 {
 				b.WriteString(ed.deleteEnd(pfx, open, false))
 				open = 0
 			}
@@ -1158,6 +1178,9 @@ func (ed *editor) renderT(pfx string, tc *tcontent) string {
 			b.WriteString(a.raw)
 		}
 		for _, x := range a.after {
+			b.WriteString(x)
+		}
+		for _, x := range a.post {
 			b.WriteString(x)
 		}
 	}
@@ -1292,7 +1315,13 @@ func addListItems(h, pfx, list, item string, items []string, beforeTag string) (
 	return h[:loc[0]] + tag + body + h[end:], nil
 }
 
-// updateManifest lists the new images in content.hpf.
+// addsMemoLinks reports whether the package gets a memo link part it did
+// not have.
+func (ed *editor) addsMemoLinks() bool {
+	return ed.parts[memoLinksName] != nil && ed.files[memoLinksName] == nil
+}
+
+// updateManifest lists the new images and memo links in content.hpf.
 func (ed *editor) updateManifest() error {
 	hpf, err := ed.read(hpfName)
 	if err != nil {
@@ -1310,6 +1339,9 @@ func (ed *editor) updateManifest() error {
 	var items strings.Builder
 	for _, im := range ed.images {
 		fmt.Fprintf(&items, `<%s:item id="%s" href="%s" media-type="image/png" isEmbeded="1"/>`, pfx, im.id, im.path)
+	}
+	if ed.addsMemoLinks() {
+		fmt.Fprintf(&items, `<%s:item id="memoextended" href="%s" media-type="application/xml"/>`, pfx, memoLinksName)
 	}
 	out := append([]byte{}, hpf[:at]...)
 	out = append(out, items.String()...)
@@ -1380,14 +1412,22 @@ func (ed *editor) write(zr *zip.Reader) ([]byte, error) {
 			return nil, fmt.Errorf("%s: %w", f.Name, err)
 		}
 	}
-	for _, im := range ed.images {
+	add := func(name string, data []byte, method uint16) error {
 		mt := ed.files["mimetype"]
-		fh := &zip.FileHeader{Name: im.path, Method: zip.Store, ModifiedTime: mt.ModifiedTime, ModifiedDate: mt.ModifiedDate}
-		w, err := zw.CreateHeader(fh)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method, ModifiedTime: mt.ModifiedTime, ModifiedDate: mt.ModifiedDate})
 		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		return err
+	}
+	for _, im := range ed.images {
+		if err := add(im.path, im.data, zip.Store); err != nil {
 			return nil, err
 		}
-		if _, err := w.Write(im.data); err != nil {
+	}
+	if ed.addsMemoLinks() {
+		if err := add(memoLinksName, ed.parts[memoLinksName], zip.Deflate); err != nil {
 			return nil, err
 		}
 	}

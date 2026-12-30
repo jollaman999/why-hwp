@@ -290,3 +290,31 @@ func TestEditTrackChangeLoss(t *testing.T) {
 		}
 	}
 }
+
+// add_memo is counted in the summary, needs an author without tracking too,
+// and leaves a document that passes verify and shows the memo in info.
+func TestApplyAddMemo(t *testing.T) {
+	dir := t.TempDir()
+	spec, out := filepath.Join(dir, "s.json"), filepath.Join(dir, "o.hwpx")
+	if err := os.WriteFile(spec, []byte(`{"ops":[{"op":"add_memo","loc":"s0/p2","find":"why-hwp","text":"check"},{"op":"add_memo","loc":"s0/p7","reply_to":"가짜","text":"done"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"apply", "-spec", spec, "-o", out, "-no-track", sampleHWPX}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "author is required") {
+		t.Errorf("no author: exit code %d, stderr %q", code, stderr.String())
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"apply", "-spec", spec, "-o", out, "-no-track", "-author", "Kim", "-date", "2026-01-02T12:04:05+09:00", sampleHWPX}, "0 images, 2 memos added without tracking, untracked\n"},
+		{[]string{"info", out}, "memos          3\n  s0/p2\tcheck\tKim, 2026-01-02T03:04:05Z\n  s0/p7\t가짜 메모: 표현을 다듬을 것\twhy-hwp, 2026-11-11T04:56:45Z\n  s0/p7\tdone\tKim, 2026-01-02T03:04:05Z\n"},
+		{[]string{"verify", "-orig", sampleHWPX, out}, "PASS: 0 violations, 0 warnings\n"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(c.args, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), c.want) {
+			t.Errorf("%s: exit code %d, stderr %q, stdout lacks %q:\n%s", c.args[0], code, stderr.String(), c.want, stdout.String())
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Spec is the edit list read from JSON. Every loc in it names a block of
@@ -26,6 +27,11 @@ type Spec struct {
 //	delete_memo    loc, find            delete a memo anchored in the paragraph
 //	                                    at loc; find picks one of several by
 //	                                    its text
+//	add_memo       loc, text, find|reply_to
+//	                                    add a memo on the text find of the
+//	                                    paragraph at loc, or on all its text;
+//	                                    or a reply to the memo there whose
+//	                                    text has reply_to
 //	image          after|loc, src, width_mm, like
 //	                                    add a PNG as an inline picture, in a new
 //	                                    paragraph after 'after' or at the end of 'loc'
@@ -45,6 +51,7 @@ type Op struct {
 	With      *string    `json:"with,omitempty"`
 	All       bool       `json:"all,omitempty"`
 	Paras     []NewPara  `json:"paras,omitempty"`
+	ReplyTo   string     `json:"reply_to,omitempty"`
 	Like      string     `json:"like,omitempty"`
 	CharShape string     `json:"char_shape,omitempty"`
 	Src       string     `json:"src,omitempty"`
@@ -126,6 +133,17 @@ func (o *Op) check() error {
 		}
 	case "delete", "delete_memo":
 		err = need(o.Loc != "", "loc")
+	case "add_memo":
+		switch {
+		case o.Loc == "":
+			err = fmt.Errorf("loc is required")
+		case o.Text == nil || strings.TrimSpace(*o.Text) == "":
+			err = fmt.Errorf("text is required")
+		case o.Find != "" && o.ReplyTo != "":
+			err = fmt.Errorf("give find or reply_to, not both")
+		default:
+			err = checkText(*o.Text)
+		}
 	case "image":
 		switch {
 		case (o.After == "") == (o.Loc == ""):
@@ -156,10 +174,13 @@ func (o *Op) check() error {
 	case "":
 		err = fmt.Errorf("op is required")
 	default:
-		err = fmt.Errorf("unknown op (want set_text, replace, insert_after, insert_before, delete, delete_memo, image or insert_row)")
+		err = fmt.Errorf("unknown op (want set_text, replace, insert_after, insert_before, delete, add_memo, delete_memo, image or insert_row)")
 	}
 	if err == nil && o.Op != "insert_row" && (o.Count != 0 || o.Rows != nil) {
 		err = fmt.Errorf("count and rows are only for insert_row")
+	}
+	if err == nil && o.Op != "add_memo" && o.ReplyTo != "" {
+		err = fmt.Errorf("reply_to is only for add_memo")
 	}
 	if err == nil && o.CharShape != "" {
 		switch o.Op {

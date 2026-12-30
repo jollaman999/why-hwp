@@ -33,8 +33,8 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	fset.SetOutput(stderr)
 	specPath := fset.String("spec", "", "JSON edit spec (required)")
 	out := fset.String("o", "", "output .hwpx path (required)")
-	author := fset.String("author", "", "tracked-change author name (required unless -no-track)")
-	date := fset.String("date", "", "tracked-change time, RFC 3339 (default: now)")
+	author := fset.String("author", "", "author name of tracked changes and memos (required unless -no-track without add_memo)")
+	date := fset.String("date", "", "time of tracked changes and memos, RFC 3339 (default: now)")
 	noTrack := fset.Bool("no-track", false, "edit without recording tracked changes")
 	force := fset.Bool("force", false, "overwrite an existing output file")
 	timeout := fset.Duration("timeout", 10*time.Minute, "time limit, including the first engine compile for an .hwp input")
@@ -47,9 +47,10 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "text prints it; the bare cell loc names its first paragraph. Text-box")
 		fmt.Fprintln(stderr, "text (a loc ending in #box) cannot be edited.")
 		fmt.Fprintln(stderr, "Ops: set_text, replace, insert_after, insert_before, delete, delete_memo,")
-		fmt.Fprintln(stderr, "image, insert_row. A memo is deleted and a table row added without a")
-		fmt.Fprintln(stderr, "tracked change, as Hancom Office does; insert_row fills the new cells")
-		fmt.Fprintln(stderr, "from its rows, since later ops cannot address rows the input lacks.")
+		fmt.Fprintln(stderr, "add_memo, image, insert_row. Memos are added and deleted, and table rows")
+		fmt.Fprintln(stderr, "added, without a tracked change. add_memo needs")
+		fmt.Fprintln(stderr, "-author, with -no-track too. insert_row fills the new cells from its rows,")
+		fmt.Fprintln(stderr, "since later ops cannot address rows the input lacks.")
 		fmt.Fprintln(stderr, "Image paths in the spec are relative to the spec file.")
 		fmt.Fprintln(stderr, "An .hwp input is converted to HWPX with the built-in engine first; the")
 		fmt.Fprintln(stderr, "conversion can lose parts of the document, so check the output with")
@@ -194,10 +195,16 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	}
 	untracked := ""
 	switch {
+	case res.MemosAdded == 1:
+		untracked = ", 1 memo added without tracking"
+	case res.MemosAdded > 1:
+		untracked = fmt.Sprintf(", %d memos added without tracking", res.MemosAdded)
+	}
+	switch {
 	case res.Memos == 1:
-		untracked = ", 1 memo deleted without tracking"
+		untracked += ", 1 memo deleted without tracking"
 	case res.Memos > 1:
-		untracked = fmt.Sprintf(", %d memos deleted without tracking", res.Memos)
+		untracked += fmt.Sprintf(", %d memos deleted without tracking", res.Memos)
 	}
 	switch {
 	case res.Rows == 1:

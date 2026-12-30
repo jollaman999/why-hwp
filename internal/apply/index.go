@@ -17,16 +17,17 @@ import (
 // edits are collected as patches and applied in one pass at the end, so
 // everything outside the patched ranges stays byte for byte.
 type section struct {
-	idx   int
-	name  string
-	raw   []byte
-	pfx   string // prefix bound to the paragraph namespace, e.g. "hp"
-	core  string // prefix bound to the core namespace, e.g. "hc"
-	paras []*para
-	byLoc map[string]*para
-	cells map[string]*container
-	ends  map[string]fieldEnd // field ends by the id of their fieldBegin
-	memos map[string]*memo    // memos by the id of their fieldBegin
+	idx    int
+	name   string
+	raw    []byte
+	pfx    string // prefix bound to the paragraph namespace, e.g. "hp"
+	core   string // prefix bound to the core namespace, e.g. "hc"
+	paras  []*para
+	byLoc  map[string]*para
+	cells  map[string]*container
+	ends   map[string]fieldEnd // field ends by the id of their fieldBegin
+	memos  map[string]*memo    // memos by the id of their fieldBegin
+	fields []field             // the other fields, in document order
 
 	tables map[string]*table // tables by loc, nested ones included
 	tblSeq []*table          // the same tables in document order
@@ -329,6 +330,11 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 					ix.sec.memos[m.id] = m
 					continue
 				}
+				f := field{p: p, id: attr(t, "id"), start: -1}
+				if inCtrl && ctrlKids == 1 {
+					f.start = ctrlStart
+				}
+				ix.sec.fields = append(ix.sec.fields, f)
 			case "pic":
 				p.hasPic = true
 				skip = true
