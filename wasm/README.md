@@ -762,6 +762,21 @@ comments into hyphens for this repository's commit check. The copy is about
 diff -r ~/.cargo/registry/src/index.crates.io-*/rustybuzz-0.20.1/src vendor/rustybuzz/src
 ```
 
+## Font hashes
+
+rhwp tells font programs apart by the SHA-256 of the whole file. The PDF of a
+document whose fonts are not installed has several CJK fonts of 20-30 MB
+hashed, about two thirds of the time of a one-page PDF in a native profile on a
+CPU without SHA instructions. `patches/rhwp-zzz-hostsha.patch` and
+`src/fonts.rs` have the host compute it: the module imports `sha256` from
+`why_hwp`, which `hostSHA256` in `internal/engine/engine.go` provides, so
+another WASI runtime needs that function too. The hashes are the same, and a font
+is hashed once per run.
+
+With this and the rustybuzz change the PDF of a one-page document takes 1.1 s
+instead of 1.8 s, that of a 1,000-row table 5.3 s instead of 7.2 s and that of a
+4,000-row table 20 s instead of 25 s, with the same bytes.
+
 ## Rebuilding
 
 Needs Rust 1.93.1 or newer with the `wasm32-wasip1` target, git, perl and gzip.

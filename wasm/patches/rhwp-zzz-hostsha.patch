@@ -1,0 +1,72 @@
+# rhwp font hashing for why-hwp: the host computes the SHA-256 of font files.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzz-hiddentext.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# rhwp tells font programs apart by the SHA-256 of the whole file. A document
+# whose fonts are not installed has 20-30 MB CJK fonts hashed, some of them
+# several times, and in wasm that was most of the time of a one page PDF. A font
+# asked for by several names is now hashed once. The hashes are the same.
+--- a/src/renderer/font_environment.rs
++++ b/src/renderer/font_environment.rs
+@@ -201,0 +202,33 @@
++/// why-hwp: the SHA-256 of `data` followed by `tail`. In the WASI build the host
++/// computes it with the instructions the processor has for it.
++pub fn why_hwp_sha256(data: &[u8], tail: &[u8]) -> [u8; 32] {
++    #[cfg(target_os = "wasi")]
++    {
++        #[link(wasm_import_module = "why_hwp")]
++        extern "C" {
++            fn sha256(data: *const u8, len: usize, tail: *const u8, tail_len: usize, out: *mut u8);
++        }
++        let mut out = [0; 32];
++        // SAFETY: the host reads the two slices and writes 32 bytes to `out`.
++        unsafe {
++            sha256(
++                data.as_ptr(),
++                data.len(),
++                tail.as_ptr(),
++                tail.len(),
++                out.as_mut_ptr(),
++            );
++        }
++        out
++    }
++    #[cfg(not(target_os = "wasi"))]
++    {
++        use sha2::{Digest, Sha256};
++        Sha256::new()
++            .chain_update(data)
++            .chain_update(tail)
++            .finalize()
++            .into()
++    }
++}
++
+@@ -801 +833,0 @@
+-        use sha2::{Digest, Sha256};
+@@ -824,0 +857 @@
++        let mut digests = BTreeMap::<usvg::fontdb::ID, [u8; 32]>::new();
+@@ -884,3 +917,4 @@
+-                    let mut digest = Sha256::new();
+-                    digest.update(bytes);
+-                    digest.update(index.to_be_bytes());
++                    // why-hwp: a font asked for by several names is hashed once.
++                    let digest = *digests
++                        .entry(face.id)
++                        .or_insert_with(|| why_hwp_sha256(bytes, &index.to_be_bytes()));
+@@ -894 +927,0 @@
+-                            .finalize()
+--- a/src/renderer/native_webfonts.rs
++++ b/src/renderer/native_webfonts.rs
+@@ -170 +170 @@
+-    Sha256::digest(bytes)
++    super::font_environment::why_hwp_sha256(bytes, &[])
+--- a/src/renderer/text_font_coverage.rs
++++ b/src/renderer/text_font_coverage.rs
+@@ -6 +5,0 @@
+-use sha2::{Digest, Sha256};
+@@ -101 +100 @@
+-        let program = (Sha256::digest(bytes).into(), index);
++        let program = (super::font_environment::why_hwp_sha256(bytes, &[]), index);

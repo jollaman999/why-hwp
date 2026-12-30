@@ -30,6 +30,7 @@ import (
 
 	"github.com/jollaman999/why-hwp/internal/filelock"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
@@ -406,12 +407,35 @@ func newEngine(ctx context.Context, wasm []byte, cacheDir string) (*engine, erro
 		rt.Close(ctx)
 		return nil, fmt.Errorf("engine: wasi: %w", err)
 	}
+	if _, err := rt.NewHostModuleBuilder("why_hwp").
+		NewFunctionBuilder().WithFunc(hostSHA256).Export("sha256").
+		Instantiate(ctx); err != nil {
+		rt.Close(ctx)
+		return nil, fmt.Errorf("engine: host functions: %w", err)
+	}
 	mod, err := rt.CompileModule(experimental.WithCompilationWorkers(ctx, min(runtime.GOMAXPROCS(0), maxCompileWorkers)), wasm)
 	if err != nil {
 		rt.Close(ctx)
 		return nil, fmt.Errorf("engine: compile: %w", err)
 	}
 	return &engine{rt: rt, mod: mod}, nil
+}
+
+// hostSHA256 writes the SHA-256 of two pieces of the module's memory, joined,
+// to out. The engine hashes whole font files, tens of megabytes each, to tell
+// them apart; Go does that several times faster than the module can.
+func hostSHA256(_ context.Context, m api.Module, data, size, tail, tailSize, out uint32) {
+	h := sha256.New()
+	for _, p := range [][2]uint32{{data, size}, {tail, tailSize}} {
+		b, ok := m.Memory().Read(p[0], p[1])
+		if !ok {
+			panic("sha256: data out of range")
+		}
+		h.Write(b)
+	}
+	if !m.Memory().Write(out, h.Sum(nil)) {
+		panic("sha256: out of range")
+	}
 }
 
 // mount maps a host directory to a guest path. Mounts with fontPath set are

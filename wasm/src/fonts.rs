@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use resvg::usvg::fontdb;
 use rhwp::document_core::DocumentCore;
+use rhwp::renderer::font_environment::why_hwp_sha256;
 use rhwp::renderer::font_paths;
 use rhwp::renderer::native_webfonts;
 use rhwp::renderer::pdf::PdfExportOptions;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::args::Args;
 use crate::Result;
@@ -176,7 +176,7 @@ fn cached_fallback(cache: &Path) -> Option<PathBuf> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
+    why_hwp_sha256(bytes, &[])
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
