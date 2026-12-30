@@ -556,8 +556,8 @@ keeps `zorder`. `TestProofMarksSurviveConversion` in `cmd/why-hwp` takes every k
 `patches/rhwp-zzzz-storedline.patch` keeps rhwp from walking back through the
 section for every paragraph that has no stored line. The result was not used
 for such a paragraph, and the time grew with the square of the paragraph
-count: a document of 40000 paragraphs took 32 s to convert to HWP in a native
-build and takes 6 s. The HWP, HWPX, text and PDF of the 18 documents
+count: 40000 paragraphs took 50 s to convert to HWP in v0.7.0 and take 28 s,
+four times as long as 10000. The HWP, HWPX, text and PDF of the 18 documents
 are the same bytes with and without it.
 
 ## Page map patch
@@ -633,8 +633,10 @@ changes in `src/lib.rs`, used under WASI only; other targets work as before:
    the rest of its file.
    `patches/rhwp-zzz-fontaliases.patch` has rhwp use it to learn the other
    family names of every installed font. rhwp read each font file whole for
-   that and, by change 1, kept it: with 505 MB of fonts installed, a one-page
-   PDF took 424-486 MB of memory instead of 2640-2694 MB.
+   that and, by change 1, kept it. With 505 MB of fonts installed, the PDF of
+   three sample documents takes 0.38-0.50 GB of memory where v0.7.0 took
+   2.4-3.2 GB, part of it saved by keeping the engine's memory out of the Go
+   heap.
 
 `Cargo.toml` swaps it in with `[patch.crates-io]`, so usvg, resvg and
 rhwp's vendored svg2pdf all use it. For the second change, the functions that
