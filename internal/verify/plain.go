@@ -117,7 +117,11 @@ func (r *Report) WritePlain(w io.Writer) error {
 			case "proofMarks":
 				ew.printf("%s proofreading marks that info does not list %s -> %s\n", mark(f.Severity), f.Orig, f.New)
 			case "memoEnd":
-				ew.printf("%s memo at %s lost its field end: %s\n", mark(f.Severity), f.Loc, lineEscaper.Replace(f.Orig))
+				loc := f.Loc
+				if f.In != "" {
+					loc += " (" + f.In + ")"
+				}
+				ew.printf("%s memo at %s lost its field end: %s\n", mark(f.Severity), loc, lineEscaper.Replace(f.Orig))
 			case "table":
 				ew.printf("%s table %s %s -> %s\n", mark(f.Severity), f.Loc, f.Orig, f.New)
 			default:

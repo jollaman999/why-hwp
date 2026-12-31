@@ -108,7 +108,11 @@ func (w *walker) listMarks(paras []*node, at model.MarkPlace, outer model.Change
 				w.fieldEnd(ch)
 				return
 			case 3:
-				w.openFields = append(w.openFields, -1)
+				memo := -1
+				if ctrl != nil && id == fieldMemo && !w.inMemo {
+					memo = len(w.doc.Summary.Memos)
+				}
+				w.openFields = append(w.openFields, memo)
 				proofs = w.proofBegin(proofs, id, ctrl, at, &t)
 				if ctrl != nil && id == fieldMemo {
 					w.memoAnchor(at, ctrl, ch)

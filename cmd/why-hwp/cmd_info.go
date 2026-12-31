@@ -25,9 +25,9 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "memos with their author and date, proofreading marks, tracked changes by")
 		fmt.Fprintln(stderr, "author, styles and pictures. A mark is shown with its kind (space, insert,")
 		fmt.Fprintln(stderr, "punct, join, delete, replace, ...), the text it covers and, after ->, the")
-		fmt.Fprintln(stderr, "text it carries. A loc ending in #box is a mark in a text box; the kind is")
-		fmt.Fprintln(stderr, "followed by (header), (footer), (footnote), (endnote), (caption), (comment)")
-		fmt.Fprintln(stderr, "or (memo) for a mark in such a part of the paragraph at the loc.")
+		fmt.Fprintln(stderr, "text it carries. A loc ending in #box is a memo or mark in a text box;")
+		fmt.Fprintln(stderr, "(header), (footer), (footnote), (endnote), (caption), (comment) or (memo)")
+		fmt.Fprintln(stderr, "is one in such a part of the paragraph at the loc.")
 		fmt.Fprintln(stderr, "Owner marks are counted in the text of -view (see why-hwp text -h); .hwp")
 		fmt.Fprintln(stderr, "files have views too.")
 		fmt.Fprintln(stderr)
@@ -60,7 +60,11 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "memos          %d\n", len(s.Memos))
 	for _, m := range s.Memos {
-		fmt.Fprintf(stdout, "  %s\t%s%s\n", m.Loc, oneLine(m.Text), origin(m.Author, m.Date))
+		text := oneLine(m.Text)
+		if m.In != "" {
+			text = "(" + m.In + ") " + text
+		}
+		fmt.Fprintf(stdout, "  %s\t%s%s\n", m.Loc, text, origin(m.Author, m.Date))
 	}
 	if s.Format == "hwpx" || s.Format == "hwp" {
 		printProofMarks(stdout, s.ProofMarks)

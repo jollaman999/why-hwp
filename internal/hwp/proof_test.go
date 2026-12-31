@@ -421,8 +421,43 @@ func TestProofMarksOutsideText(t *testing.T) {
 	if !reflect.DeepEqual(fromHWP.Summary.ProofMarks, fromHWPX.Summary.ProofMarks) {
 		t.Errorf("hwp and hwpx differ\n%+v\n%+v", fromHWP.Summary.ProofMarks, fromHWPX.Summary.ProofMarks)
 	}
-	if got, want := fromHWP.Summary.Memos, fromHWPX.Summary.Memos; len(got) != 2 || !reflect.DeepEqual(got, want) {
+	if got, want := fromHWP.Summary.Memos, fromHWPX.Summary.Memos; len(got) != 3 || !reflect.DeepEqual(got, want) {
 		t.Errorf("memos %+v, want %+v", got, want)
+	}
+}
+
+// Memos are listed wherever they are, with the part of the paragraph they are
+// in, but not those inside a memo.
+func TestMemosOutsideText(t *testing.T) {
+	m := func(name string) tObj { return tObj{kind: "memo", paras: []tPara{{name}}} }
+	obj := func(kind string, ps ...tPara) tObj { return tObj{kind: kind, paras: ps} }
+	doc := []tPara{
+		{m("body"), obj("header", tPara{m("header"), obj("table", tPara{m("header cell")})}), obj("footer", tPara{m("footer")})},
+		{obj("footNote", tPara{m("note")}), obj("endNote", tPara{m("endnote")}), obj("hiddenComment", tPara{m("comment")})},
+		{tObj{kind: "box", caption: tPara{m("box caption")}, paras: []tPara{{m("box"), obj("box", tPara{m("inner box")})}}}},
+		{tObj{kind: "table", caption: tPara{m("table caption")}, paras: []tPara{{m("cell"), obj("box", tPara{m("cell box")})}, {m("other cell")}}}},
+		{tObj{kind: "equation", caption: tPara{m("equation caption"), tObj{kind: "memo", delEnd: true, paras: []tPara{{"deleted"}}}}}},
+		{obj("memo", tPara{"outer", obj("memo", tPara{"inner"})}), m("last")},
+	}
+	want := []string{
+		"s0/p0  body", "s0/p0 header header", "s0/p0 header header cell", "s0/p0 footer footer",
+		"s0/p1 footnote note", "s0/p1 endnote endnote", "s0/p1 comment comment",
+		"s0/p2#box  box", "s0/p2#box  inner box", "s0/p2 caption box caption",
+		"s0/p3 caption table caption", "s0/p3/t0/r0/c0/p0  cell", "s0/p3/t0/r0/c0#box  cell box", "s0/p3/t0/r0/c1/p0  other cell",
+		"s0/p4 caption equation caption", "s0/p4 caption ",
+		"s0/p5  outer", "s0/p5  last",
+	}
+	for name, d := range map[string]*model.Document{"hwp": new(tHWP).parse(doc), "hwpx": new(tHWPX).parse(t, doc)} {
+		var got []string
+		for _, m := range d.Summary.Memos {
+			got = append(got, m.Loc+" "+m.In+" "+m.Text)
+			if m.End != model.MemoEndFound {
+				t.Errorf("%s: the memo %q at %s has no field end", name, m.Text, m.Loc)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: memos\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }
 

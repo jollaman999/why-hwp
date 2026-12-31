@@ -874,7 +874,7 @@ func pickMemo(p *para, find string) (*memo, error) {
 	}
 	switch {
 	case len(p.memos) == 0:
-		return nil, fmt.Errorf("%s holds no memo (see 'why-hwp info')", p.loc)
+		return nil, fmt.Errorf("%s holds no memo in its own text (see 'why-hwp info'); those in its text boxes, notes, headers, footers and captions are deleted only by 'why-hwp changes -delete-memos'", p.loc)
 	case len(hits) == 0:
 		return nil, fmt.Errorf("%s: no memo has %q; its memos: %s", p.loc, find, strings.Join(all, ", "))
 	case len(hits) > 1 && find == "":

@@ -33,7 +33,7 @@ const (
 	InMemo     = "memo"
 )
 
-// MarkPlace is where a proofreading mark is. Loc is the location of the
+// MarkPlace is where a proofreading mark or a memo is. Loc is the location of the
 // top-level or cell paragraph that holds it, followed by BoxSuffix when it is
 // in a text box of that paragraph. In is set when it is in a part that the
 // text leaves out. For parts inside one another only the outermost counts, so

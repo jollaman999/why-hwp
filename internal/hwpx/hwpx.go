@@ -525,6 +525,7 @@ type walker struct {
 	doc   *model.Document
 	cells int                // counter for unique placeholder locations
 	memos map[string]memoRef // by the id of the memo's fieldBegin
+	memoD int                // how many memos the current position is in
 
 	covered *int64       // see limits.Covered
 	stored  *model.Spans // where text puts a copy of what it reads in a text box, see model.Block; nil elsewhere
@@ -682,19 +683,11 @@ func (w *walker) para(loc string) (paraText, error) {
 			case "fieldBegin":
 				if attr(t, "type") == "MEMO" {
 					cover := w.cover
-					w.params = map[string]string{}
-					mark := len(w.doc.Summary.ProofMarks)
-					var text model.Lines
-					err := w.flatten(at.Enter(model.InMemo), &text)
-					params := w.params
-					w.params = nil
+					err := w.memo(t, at)
 					w.cover = cover
 					if err != nil {
 						return paraText{}, err
 					}
-					author, date := memoOrigin(params)
-					w.memos[attr(t, "id")] = memoRef{len(w.doc.Summary.Memos), mark, len(w.doc.Summary.ProofMarks)}
-					w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: loc, Text: text.Text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
 					continue
 				}
 				if typ := ProofType(t); typ != "" {
@@ -707,17 +700,7 @@ func (w *walker) para(loc string) (paraText, error) {
 				if id := attr(t, "beginIDRef"); id != "" {
 					w.proofEnd(proofs, id, sp)
 				}
-				if m, ok := w.memos[attr(t, "beginIDRef")]; ok {
-					w.doc.Summary.Memos[m.memo].End = model.MemoEndFound
-					if w.change()&model.Deleted != 0 {
-						w.doc.Summary.Memos[m.memo].Text = ""
-						for i := m.marks; i < m.marksEnd; i++ {
-							w.doc.Summary.ProofMarks[i].Text = ""
-						}
-						m.marksEnd = m.marks
-						w.memos[attr(t, "beginIDRef")] = m
-					}
-				}
+				w.memoEnd(attr(t, "beginIDRef"))
 			case "pic":
 				if err := w.pic(at); err != nil {
 					return paraText{}, err
@@ -881,6 +864,59 @@ func memoOrigin(params map[string]string) (author, date string) {
 	return author, date
 }
 
+// memo reads the rest of the hp:fieldBegin se of a memo at the place at and
+// adds the memo and the proofreading marks in it.
+func (w *walker) memo(se xml.StartElement, at model.MarkPlace) error {
+	saved := w.params
+	w.params = map[string]string{}
+	mark := len(w.doc.Summary.ProofMarks)
+	var text model.Lines
+	w.memoD++
+	err := w.flatten(at.Enter(model.InMemo), &text)
+	w.memoD--
+	params := w.params
+	w.params = saved
+	if err != nil {
+		return err
+	}
+	author, date := memoOrigin(params)
+	w.memos[attr(se, "id")] = memoRef{len(w.doc.Summary.Memos), mark, len(w.doc.Summary.ProofMarks)}
+	w.doc.Summary.Memos = append(w.doc.Summary.Memos, model.Memo{Loc: at.Loc, In: at.In, Text: text.Text.Text(model.ViewAccepted), Author: author, Date: date, End: model.MemoEndMissing})
+	return nil
+}
+
+// memoIn is memo for a memo in a text box or a part that the text leaves out.
+// Of a memo inside a memo only the proofreading marks are added. It leaves
+// the state of the tracked changes as it was.
+func (w *walker) memoIn(se xml.StartElement, at model.MarkPlace) error {
+	if w.memoD > 0 {
+		return w.marks(at.Enter(model.InMemo))
+	}
+	track, stored := w.track, w.stored
+	w.stored = nil
+	err := w.memo(se, at)
+	w.track, w.stored = track, stored
+	return err
+}
+
+// memoEnd closes the memo with the given id, if there is one. A deleted end
+// deletes the memo with it.
+func (w *walker) memoEnd(id string) {
+	m, ok := w.memos[id]
+	if !ok {
+		return
+	}
+	w.doc.Summary.Memos[m.memo].End = model.MemoEndFound
+	if w.change()&model.Deleted != 0 {
+		w.doc.Summary.Memos[m.memo].Text = ""
+		for i := m.marks; i < m.marksEnd; i++ {
+			w.doc.Summary.ProofMarks[i].Text = ""
+		}
+		m.marksEnd = m.marks
+		w.memos[id] = m
+	}
+}
+
 // flatten adds the text of every hp:t inside the current element to out, one
 // line per paragraph. Tables, notes, captions and memos in it are left out,
 // and the paragraphs of a text box in a paragraph have lines of their own. It
@@ -937,7 +973,7 @@ func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 				continue
 			case "fieldBegin":
 				if attr(t, "type") == "MEMO" {
-					if err := w.marks(at.Enter(model.InMemo)); err != nil {
+					if err := w.memoIn(t, at); err != nil {
 						return err
 					}
 					continue
@@ -953,6 +989,7 @@ func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 				if id := attr(t, "beginIDRef"); id != "" {
 					p := &open[len(open)-1]
 					w.proofEnd(p.proofs, id, p.sp)
+					w.memoEnd(id)
 				}
 			case "stringParam":
 				if w.params != nil && inPara == 0 {
@@ -1148,7 +1185,11 @@ func (w *walker) cell(tblLoc string, row, col int) error {
 				fix(&doc.Summary.Tables[i].Loc)
 			}
 			for i := mi; i < len(doc.Summary.Memos); i++ {
-				fix(&doc.Summary.Memos[i].Loc)
+				m := &doc.Summary.Memos[i]
+				if paras == 1 && m.Loc == only+model.BoxSuffix {
+					m.Loc = ph + model.BoxSuffix
+				}
+				fix(&m.Loc)
 			}
 			for i := pri; i < len(doc.Summary.ProofMarks); i++ {
 				m := &doc.Summary.ProofMarks[i]

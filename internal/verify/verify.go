@@ -208,7 +208,7 @@ type Change struct {
 type Finding struct {
 	What     string   `json:"what"` // memo, memoEnd, proofMark, proofMarks, tables, table, pictures, trackChanges
 	Loc      string   `json:"loc,omitempty"`
-	In       string   `json:"in,omitempty"` // proofMark: see model.ProofMark
+	In       string   `json:"in,omitempty"` // memo, memoEnd, proofMark: see model.ProofMark
 	Orig     string   `json:"orig"`
 	New      string   `json:"new"`
 	Severity Severity `json:"severity"`
@@ -374,7 +374,7 @@ func (r *Report) preservation(orig, cur *model.Document, pairs []pair, allow *Al
 		if allow.MatchMemo(m.Loc) {
 			sev = Info
 		}
-		add("memo", m.Loc, m.Text, "", sev)
+		r.Preserved = append(r.Preserved, Finding{What: "memo", Loc: m.Loc, In: m.In, Orig: m.Text, Severity: sev})
 	}
 	r.memoEnds(osum.Memos, nsum.Memos)
 
@@ -490,7 +490,7 @@ func (r *Report) memoEnds(orig, cur []model.Memo) {
 			continue
 		}
 		found[m.Text]++
-		r.Preserved = append(r.Preserved, Finding{What: "memoEnd", Loc: m.Loc, Orig: m.Text, New: "no field end", Severity: Violation})
+		r.Preserved = append(r.Preserved, Finding{What: "memoEnd", Loc: m.Loc, In: m.In, Orig: m.Text, New: "no field end", Severity: Violation})
 	}
 }
 

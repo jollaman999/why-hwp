@@ -197,6 +197,39 @@ func TestMemoRemoved(t *testing.T) {
 	}
 }
 
+// A memo lost outside the text of paragraphs is reported with its place.
+func TestMemoRemovedOutsideText(t *testing.T) {
+	doc := func(memos ...model.Memo) *model.Document {
+		return &model.Document{Format: "hwpx", Summary: model.Summary{Memos: memos}}
+	}
+	text := model.Memo{Loc: "s0/p1", Text: "a", End: model.MemoEndFound}
+	caption := model.Memo{Loc: "s0/p2", In: model.InCaption, Text: "b", End: model.MemoEndFound}
+	box := model.Memo{Loc: "s0/p2#box", Text: "c", End: model.MemoEndFound}
+	open := caption
+	open.End = model.MemoEndMissing
+	allow, err := ParseAllow(strings.NewReader("memo:s0/p2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		cur   *model.Document
+		allow *AllowList
+		bad   int
+		want  string
+	}{
+		{"caption", doc(text, box), nil, 1, "! memo at s0/p2 (caption) is gone or changed: b\n"},
+		{"caption allowed", doc(text, box), allow, 0, "  memo at s0/p2 (caption) is gone or changed: b  [allowed by -allow]\n"},
+		{"box not allowed", doc(text, caption), allow, 1, "! memo at s0/p2#box is gone or changed: c\n"},
+		{"end", doc(text, open, box), nil, 1, "! memo at s0/p2 (caption) lost its field end: b\n"},
+	} {
+		r := Check(doc(text, caption, box), c.cur, Options{Allow: c.allow})
+		if out := plain(t, r); r.Violations != c.bad || !strings.Contains(out, c.want) {
+			t.Errorf("%s: %d violations\n%s", c.name, r.Violations, out)
+		}
+	}
+}
+
 // A memo:LOC line allows the memo of the original at LOC to be gone; a
 // plain location line does not, and neither covers a lost field end.
 func TestAllowMemo(t *testing.T) {

@@ -112,7 +112,7 @@ type Summary struct {
 	Sections     int         `json:"sections"`
 	Paragraphs   int         `json:"paragraphs"` // top-level paragraphs only
 	Tables       []Table     `json:"tables"`
-	Memos        []Memo      `json:"memos"`
+	Memos        []Memo      `json:"memos"`        // hwpx, hwp: those in text boxes, notes, headers, footers and captions included
 	ProofMarks   []ProofMark `json:"proofMarks"`   // hwpx, hwp: proofreading marks, those in text boxes, notes, headers, footers, captions and memos included
 	TrackChanges int         `json:"trackChanges"` // changes marked in the text: hwpx: hp:insertBegin + hp:deleteBegin, hwp: insertion and deletion range tags, both without empty ranges; docx: w:ins + w:del
 	ParaShapes   int         `json:"paraShapes"`   // hwpx: hh:paraPr entries, hwp: PARA_SHAPE records
@@ -136,12 +136,15 @@ type Table struct {
 }
 
 // Memo is a memo (hwpx, hwp) or comment (docx). Loc is the paragraph or cell
-// that holds the memo anchor; for docx it is empty. Author and Date are ""
+// that holds the memo anchor, see MarkPlace; for docx it is empty. In is the
+// part of that paragraph the memo is in when that is not its text or a text
+// box, one of the In constants. A memo inside a memo is not listed. Author and Date are ""
 // when the document does not give them. Date is as DateString writes it for
 // hwp and hwpx, except that an hwpx memo without a FILETIME has its date as
 // stored; docx dates are as stored.
 type Memo struct {
 	Loc    string  `json:"loc"`
+	In     string  `json:"in,omitempty"`
 	Text   string  `json:"text"`
 	Author string  `json:"author,omitempty"`
 	Date   string  `json:"date,omitempty"`

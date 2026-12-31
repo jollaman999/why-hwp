@@ -658,11 +658,12 @@ type walker struct {
 	memoBodies  []memoBody
 	outer       model.Change // change of the object whose paragraphs are being read
 	openFields  []int        // fields started and not yet ended: index in Summary.Memos, -1 for other fields
+	inMemo      bool         // listMarks is reading a memo
 	covered     int64        // text that the proofreading marks cover, see limits.Covered
 }
 
 type memoAnchor struct {
-	idx    int             // index in Summary.Memos, -1 for a memo in a part the text leaves out
+	idx    int             // index in Summary.Memos, -1 for a memo inside a memo
 	num    int             // memo number from the field record, -1 if absent
 	change model.Change    // change of the field
 	at     model.MarkPlace // place of the proofreading marks in the memo
@@ -772,7 +773,9 @@ func (w *walker) pairMemos() {
 		}
 		paired[i] = sp.Len() > 0
 		w.doc.Summary.ProofMarks = nil
+		w.inMemo = true
 		w.listMarks(b.paras, a.at, a.change)
+		w.inMemo = false
 		inMemo[i] = append(inMemo[i], w.doc.Summary.ProofMarks...)
 	}
 	for i, a := range anchors {
@@ -1194,7 +1197,7 @@ func ctrlHeaderID(n *node) uint32 {
 // memoAnchor records a memo field. Its CTRL_HEADER is a field start
 // (spec section 4.3.10 item 15, table 152); Hwp writes a memo number after the id.
 // change is the change of the field, which covers the memo text. at is the
-// place of the paragraph; only a memo of the text goes to the summary.
+// place of the paragraph; a memo inside a memo does not go to the summary.
 func (w *walker) memoAnchor(at model.MarkPlace, ctrl *node, change model.Change) {
 	num := -1
 	rd := &reader{b: ctrl.data}
@@ -1206,9 +1209,9 @@ func (w *walker) memoAnchor(at model.MarkPlace, ctrl *node, change model.Change)
 	}
 	sum := &w.doc.Summary
 	a := memoAnchor{idx: -1, num: num, change: change, at: at.Enter(model.InMemo), mark: len(sum.ProofMarks)}
-	if at.In == "" && !strings.HasSuffix(at.Loc, model.BoxSuffix) {
+	if !w.inMemo {
 		a.idx = len(sum.Memos)
-		sum.Memos = append(sum.Memos, model.Memo{Loc: at.Loc, Author: author, Date: date, End: model.MemoEndMissing})
+		sum.Memos = append(sum.Memos, model.Memo{Loc: at.Loc, In: at.In, Author: author, Date: date, End: model.MemoEndMissing})
 	}
 	w.memoAnchors = append(w.memoAnchors, a)
 }
