@@ -146,6 +146,10 @@ fn find_notes(p: &Paragraph, depth: usize, found: &mut dyn FnMut(&'static str, S
             if !lines.is_empty() {
                 found(kind, lines.join("\n"));
             }
+            // Its captions and the notes in it are not part of its text.
+            for p in paragraphs {
+                find_notes(p, depth + 1, found);
+            }
             continue;
         }
         if let Some(caption) = caption(control) {
@@ -153,6 +157,9 @@ fn find_notes(p: &Paragraph, depth: usize, found: &mut dyn FnMut(&'static str, S
             all_text(&caption.paragraphs, depth + 1, &mut lines);
             if !lines.is_empty() {
                 found("caption", lines.join("\n"));
+            }
+            for p in &caption.paragraphs {
+                find_notes(p, depth + 1, found);
             }
         }
         each_inner(control, &mut |inner| {
@@ -262,6 +269,30 @@ mod tests {
         let at: Vec<_> = found.iter().map(|f| (f["para"].clone(), f["kind"].clone())).collect();
         assert_eq!(json!(at), json!([[0, "email"], [1, "phone"], [1, "phone"]]));
         assert!(!json!(found).to_string().contains("1234"));
+    }
+
+    #[test]
+    fn finds_captions_and_notes_inside_notes() {
+        let comment = Control::HiddenComment(Box::new(HiddenComment { paragraphs: vec![para("x", vec![])] }));
+        let caption = Caption { paragraphs: vec![para("cap 010-1234-5678", vec![comment])], ..Default::default() };
+        let cell = Cell { paragraphs: vec![para("cell", vec![])], ..Default::default() };
+        let table = Table { cells: vec![cell], caption: Some(caption), ..Default::default() };
+        let header = Control::Header(Box::new(Header {
+            paragraphs: vec![para("head", vec![Control::Table(Box::new(table))])],
+            ..Default::default()
+        }));
+        let doc = Document {
+            sections: vec![Section { paragraphs: vec![para("body", vec![header])], ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(
+            json!(notes(&doc)),
+            json!([
+                { "kind": "header", "section": 0, "para": 0, "text": "head\ncell" },
+                { "kind": "caption", "section": 0, "para": 0, "text": "cap 010-1234-5678" },
+                { "kind": "comment", "section": 0, "para": 0, "text": "x" },
+            ])
+        );
     }
 
     #[test]
