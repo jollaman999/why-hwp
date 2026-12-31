@@ -2,9 +2,12 @@ package hwpx
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jollaman999/why-hwp/internal/limits"
 	"github.com/jollaman999/why-hwp/internal/model"
@@ -141,6 +144,48 @@ func TestCoveredTextLimit(t *testing.T) {
 		}
 		if _, err := parseSection(t, body); !errors.Is(err, limits.ErrTooLarge) {
 			t.Errorf("%q: %v", wrap, err)
+		}
+	}
+}
+
+// A file can leave any number of marks open; finding the one an end closes
+// must not take longer for it.
+func TestManyOpenMarks(t *testing.T) {
+	const n = 100000
+	var b strings.Builder
+	for i := range n {
+		b.WriteString(proofBeginXML(strconv.Itoa(i), "LINE", ""))
+	}
+	b.WriteString(ht("a"))
+	for i := range n {
+		fmt.Fprintf(&b, `<hp:ctrl><hp:fieldEnd beginIDRef="%d"/></hp:ctrl>`, i)
+	}
+	start := time.Now()
+	for _, body := range []string{p(b.String()), p(`<hp:rect><hp:drawText><hp:subList>` + p(b.String()) + `</hp:subList></hp:drawText></hp:rect>`)} {
+		doc, err := parseSection(t, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(doc.Summary.ProofMarks); got != n || doc.Summary.ProofMarks[n/2].Text != "a" {
+			t.Errorf("%d marks, the middle one on %q", got, doc.Summary.ProofMarks[n/2].Text)
+		}
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// The deletion of the break of a paragraph does not reach the text boxes
+// that follow it in the same paragraph.
+func TestDeletedBreakBeforeBox(t *testing.T) {
+	doc, err := parseSection(t, p(`<hp:t>a<hp:deleteBegin Id="1" TcId="1"/><hp:deleteEnd Id="1" TcId="1" paraend="1"/></hp:t>`+
+		`<hp:rect><hp:drawText><hp:subList>`+p(ht("b"))+p(ht("c"))+`</hp:subList></hp:drawText></hp:rect>`)+p(ht("d")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range doc.InView(model.ViewAccepted).Blocks {
+		if b.Kind == model.KindBox && b.Text != "b\nc" {
+			t.Errorf("text box %q", b.Text)
 		}
 	}
 }

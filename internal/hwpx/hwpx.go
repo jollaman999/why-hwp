@@ -10,6 +10,7 @@ package hwpx
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -374,6 +375,12 @@ func readSection(f *zip.File, sec int, doc *model.Document, covered *int64) erro
 	}
 	defer closer.Close()
 	w := &walker{dec: dec, doc: doc, memos: map[string]memoRef{}, covered: covered}
+	return w.section(sec)
+}
+
+// section reads section sec, the document w.dec reads.
+func (w *walker) section(sec int) error {
+	dec := w.dec
 	prev := noPara
 	p := 0
 	root := false
@@ -407,16 +414,50 @@ func readSection(f *zip.File, sec int, doc *model.Document, covered *int64) erro
 		if err := w.block(se, loc, model.KindPara, &prev); err != nil {
 			return err
 		}
-		if *covered > limits.Covered {
+		if *w.covered > limits.Covered {
 			return limits.ErrCovered
 		}
 	}
+}
+
+// Deleted tells what tracked deletions take of a paragraph.
+type Deleted struct {
+	Break bool // its break, so accepting them joins it to the next one
+	All   bool // all of its content
+}
+
+// Deletions returns what tracked deletions take of every paragraph of the
+// section XML raw, by the offset just after the start tag of its hp:p. Those
+// they take nothing of may be missing.
+func Deletions(raw []byte) (map[int64]Deleted, error) {
+	del := map[int64]Deleted{}
+	w := &walker{
+		dec: xmldepth.NewDecoder(bytes.NewReader(raw)), doc: &model.Document{},
+		memos: map[string]memoRef{}, covered: new(int64), deletions: del,
+	}
+	if err := w.section(0); err != nil {
+		return nil, err
+	}
+	return del, nil
+}
+
+// deleted notes the changes brk and cover, of the break and of all content,
+// of the paragraph at.
+func (w *walker) deleted(at int64, brk, cover model.Change) {
+	if w.deletions == nil || (brk|cover)&model.Deleted == 0 {
+		return
+	}
+	d := w.deletions[at]
+	d.Break = d.Break || brk&model.Deleted != 0
+	d.All = d.All || cover&model.Deleted != 0
+	w.deletions[at] = d
 }
 
 // prevPara is what the paragraph before the current one of the same list
 // leaves open: whether a deletion takes its break.
 type prevPara struct {
 	block  int          // index in Blocks, -1 when there is none
+	at     int64        // offset just after its start tag
 	delEnd bool         // see paraText
 	cover  model.Change // changes that cover all of its content
 }
@@ -441,7 +482,9 @@ func (w *walker) block(se xml.StartElement, loc string, kind model.Kind, prev *p
 		b := &doc.Blocks[prev.block]
 		b.Break |= model.Deleted
 		b.Whole |= prev.cover & model.Deleted
+		w.deleted(prev.at, model.Deleted, 0)
 	}
+	at := w.dec.InputOffset()
 	i := len(doc.Blocks)
 	if i >= limits.Blocks {
 		return limits.ErrBlocks
@@ -457,7 +500,8 @@ func (w *walker) block(se xml.StartElement, loc string, kind model.Kind, prev *p
 		b.Spans = pt.spans
 	}
 	b.Break, b.Whole = pt.brk, pt.whole
-	*prev = prevPara{i, pt.delEnd, pt.cover}
+	*prev = prevPara{i, at, pt.delEnd, pt.cover}
+	w.deleted(at, pt.brk, pt.cover)
 	if pt.box.Len() > 0 {
 		box := model.Block{Loc: loc + model.BoxSuffix, Kind: model.KindBox, Text: pt.box.Text(model.ViewAccepted), Stored: pt.stored}
 		if pt.box.Changed() {
@@ -486,6 +530,8 @@ type walker struct {
 	stored  *model.Spans // where text puts a copy of what it reads in a text box, see model.Block; nil elsewhere
 
 	track
+
+	deletions map[int64]Deleted // what Deletions returns; nil when not wanted
 
 	params map[string]string // where flatten puts the field's hp:stringParam values; nil when not wanted
 }
@@ -599,7 +645,7 @@ func (w *walker) para(loc string) (paraText, error) {
 	tables := 0
 	depth := 0
 	inRun := false
-	var proofs []openProof
+	var proofs openProofs
 	at := model.MarkPlace{Loc: loc}
 	part, partDepth := "", 0 // the open element of markParts, and its depth
 	for {
@@ -652,16 +698,14 @@ func (w *walker) para(loc string) (paraText, error) {
 					continue
 				}
 				if typ := ProofType(t); typ != "" {
-					o, err := w.proofBegin(t, typ, at, sp.Len())
-					if err != nil {
+					if err := w.proofBegin(&proofs, t, typ, at, sp.Len()); err != nil {
 						return paraText{}, err
 					}
-					proofs = append(proofs, o)
 					continue
 				}
 			case "fieldEnd":
 				if id := attr(t, "beginIDRef"); id != "" {
-					proofs = w.proofEnd(proofs, id, sp)
+					w.proofEnd(proofs, id, sp)
 				}
 				if m, ok := w.memos[attr(t, "beginIDRef")]; ok {
 					w.doc.Summary.Memos[m.memo].End = model.MemoEndFound
@@ -714,7 +758,7 @@ func (w *walker) para(loc string) (paraText, error) {
 			depth++
 		case xml.EndElement:
 			if depth == 0 {
-				w.proofEnd(proofs, "", sp)
+				w.proofsEnd(proofs, sp)
 				brk := w.endBreak()
 				if !nested {
 					stored = nil
@@ -844,8 +888,10 @@ func memoOrigin(params map[string]string) (author, date string) {
 // as marks at the place at.
 func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 	saveBrk := w.brk
+	w.brk = 0
 	defer func() { w.brk, w.delEnd, w.insEnd = saveBrk, false, false }()
 	delEnd := false // see paraText, of the last paragraph
+	var last int64  // offset just after the start tag of the last paragraph
 	var line model.Spans
 	depth := 0
 	inPara := 0
@@ -898,17 +944,15 @@ func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 				}
 				if typ := ProofType(t); typ != "" {
 					p := &open[len(open)-1]
-					o, err := w.proofBegin(t, typ, at, p.sp.Len())
-					if err != nil {
+					if err := w.proofBegin(&p.proofs, t, typ, at, p.sp.Len()); err != nil {
 						return err
 					}
-					p.proofs = append(p.proofs, o)
 					continue
 				}
 			case "fieldEnd":
 				if id := attr(t, "beginIDRef"); id != "" {
 					p := &open[len(open)-1]
-					p.proofs = w.proofEnd(p.proofs, id, p.sp)
+					w.proofEnd(p.proofs, id, p.sp)
 				}
 			case "stringParam":
 				if w.params != nil && inPara == 0 {
@@ -922,10 +966,12 @@ func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 			case "p":
 				if inPara == 0 && delEnd && isMerged(t) {
 					out.Break(model.Deleted)
+					w.deleted(last, model.Deleted, 0)
 				}
 				w.delEnd, w.insEnd = false, false
 				inPara++
-				open = append(open, ownText{})
+				open = append(open, ownText{at: w.dec.InputOffset(), cover: w.cover})
+				w.cover = model.Inserted | model.Deleted
 			}
 			if in := markParts[t.Name.Local]; in != "" {
 				if err := w.marks(at.Enter(in)); err != nil {
@@ -936,7 +982,7 @@ func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 			depth++
 		case xml.EndElement:
 			if depth == 0 {
-				w.proofEnd(open[0].proofs, "", open[0].sp)
+				w.proofsEnd(open[0].proofs, open[0].sp)
 				if line.Len() > 0 {
 					out.Add(line, 0)
 				}
@@ -950,12 +996,14 @@ func (w *walker) flatten(at model.MarkPlace, out *model.Lines) error {
 				inPara--
 				p := open[len(open)-1]
 				open = open[:len(open)-1]
-				w.proofEnd(p.proofs, "", p.sp)
+				w.proofsEnd(p.proofs, p.sp)
 				brk := w.endBreak()
 				out.Add(line, brk)
 				line = nil
-				delEnd = w.delEnd && brk&model.Deleted == 0
+				delEnd, last = w.delEnd && brk&model.Deleted == 0, p.at
+				w.deleted(p.at, brk, w.cover)
 				w.brk = 0
+				w.cover &= p.cover
 			}
 		}
 	}

@@ -10,7 +10,6 @@ import (
 
 // openProof is a proofreading mark whose hp:fieldEnd has not been read.
 type openProof struct {
-	id   string
 	idx  int // index in Summary.ProofMarks
 	from int // length of the paragraph's text before the mark
 }
@@ -51,39 +50,59 @@ func (w *walker) marks(at model.MarkPlace) error {
 }
 
 // ownText is what flatten keeps of an open paragraph: its text without that
-// of objects in it, and its open marks.
+// of objects in it, its open marks, the offset just after its start tag and
+// the cover of what is around it.
 type ownText struct {
+	at     int64
+	cover  model.Change
 	sp     model.Spans
-	proofs []openProof
+	proofs openProofs
 }
 
+// openProofs is the open marks of a paragraph by their id. A file can leave
+// any number open.
+type openProofs map[string][]openProof
+
 // proofBegin reads the rest of the hp:fieldBegin se of a proofreading mark
-// of type typ and adds the mark. from is the length of the text before it.
-func (w *walker) proofBegin(se xml.StartElement, typ string, at model.MarkPlace, from int) (openProof, error) {
+// of type typ and adds the mark, to open too. from is the length of the text
+// before it.
+func (w *walker) proofBegin(open *openProofs, se xml.StartElement, typ string, at model.MarkPlace, from int) error {
 	command, err := FieldCommand(w.dec)
 	if err != nil {
-		return openProof{}, unexpected(err)
+		return unexpected(err)
 	}
 	sum := &w.doc.Summary
 	sum.ProofMarks = append(sum.ProofMarks, at.Mark(typ, command))
-	return openProof{id: attr(se, "id"), idx: len(sum.ProofMarks) - 1, from: from}, nil
+	if *open == nil {
+		*open = openProofs{}
+	}
+	id := attr(se, "id")
+	(*open)[id] = append((*open)[id], openProof{idx: len(sum.ProofMarks) - 1, from: from})
+	return nil
 }
 
-// proofEnd closes the mark with the given id, if it is open, and gives it
-// the text from its start on. An empty id closes every open mark, as the end
-// of the paragraph does.
-func (w *walker) proofEnd(open []openProof, id string, sp model.Spans) []openProof {
-	left := open[:0]
-	for _, o := range open {
-		if id != "" && o.id != id {
-			left = append(left, o)
-			continue
-		}
-		if *w.covered += int64(sp.Len() - o.from); *w.covered <= limits.Covered {
-			w.doc.Summary.ProofMarks[o.idx].Text = sp.From(o.from).Text(model.ViewAccepted)
+// proofEnd closes the last open mark with the given id, if there is one, and
+// gives it the text from its start on.
+func (w *walker) proofEnd(open openProofs, id string, sp model.Spans) {
+	if marks := open[id]; len(marks) > 0 {
+		w.closeProof(marks[len(marks)-1], sp)
+		open[id] = marks[:len(marks)-1]
+	}
+}
+
+// proofsEnd closes every open mark, as the end of the paragraph does.
+func (w *walker) proofsEnd(open openProofs, sp model.Spans) {
+	for _, marks := range open {
+		for _, o := range marks {
+			w.closeProof(o, sp)
 		}
 	}
-	return left
+}
+
+func (w *walker) closeProof(o openProof, sp model.Spans) {
+	if *w.covered += int64(sp.Len() - o.from); *w.covered <= limits.Covered {
+		w.doc.Summary.ProofMarks[o.idx].Text = sp.From(o.from).Text(model.ViewAccepted)
+	}
 }
 
 // tokens is what FieldCommand reads from.
