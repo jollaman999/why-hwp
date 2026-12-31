@@ -1151,6 +1151,89 @@ func TestDeleteRandomOrder(t *testing.T) {
 	}
 }
 
+// A spec for a document that already has tracked deletions gives what the
+// same ops give when the deleted paragraphs were never there.
+func TestDeletedBefore(t *testing.T) {
+	src, lists := deleteDoc(t)
+	r := rand.New(rand.NewSource(2))
+	check := func(l deleteList, src []byte, name string, ops []Op, want string) {
+		t.Helper()
+		for _, track := range []bool{false, true} {
+			res := applyOps(t, src, track, ops...)
+			// Untracked, the deletion of the break before the deleted end of a
+			// list goes with its paragraph, and an empty one stays.
+			text := func(data []byte) string {
+				got := l.text(t, data, model.ViewAccepted)
+				if !track {
+					got = strings.TrimSuffix(strings.ReplaceAll(got, "||", "|"), "|")
+				}
+				return got
+			}
+			if got := text(res.Data); got != want {
+				t.Errorf("%s, %s, track=%v: %s, want %s", l.name, name, track, got, want)
+			}
+			acc, err := extract.Changes(res.Data, extract.ChangeOptions{Action: extract.AcceptChanges})
+			if err != nil {
+				t.Fatalf("%s, %s: %v", l.name, name, err)
+			}
+			if got := text(acc.Data); got != want {
+				t.Errorf("%s, %s, track=%v, accepted: %s, want %s", l.name, name, track, got, want)
+			}
+			if !track {
+				continue
+			}
+			if got := l.text(t, res.Data, model.ViewOriginal); got != "A|B|C|D" {
+				t.Errorf("%s, %s, original view: %s", l.name, name, got)
+			}
+		}
+	}
+	for n := range 90 {
+		l := lists[n%len(lists)]
+		var gone [4]bool
+		var name []string
+		var first, ops []Op
+		keep := r.Intn(4)
+		for i := range gone {
+			if gone[i] = i != keep && r.Intn(2) == 0; gone[i] {
+				first = append(first, Op{Op: "delete", Loc: l.loc(i)})
+				name = append(name, "deleted "+string(rune('A'+i)))
+			}
+		}
+		if len(first) == 0 {
+			continue
+		}
+		src := applyOps(t, src, true, first...).Data
+		var want []string
+		for i := range gone {
+			var before, after []string
+			text := []string{string(rune('A' + i))}
+			if gone[i] {
+				text = nil
+			} else if i != keep && r.Intn(2) == 0 {
+				ops, text = append(ops, Op{Op: "delete", Loc: l.loc(i)}), nil
+			}
+			for range r.Intn(3) {
+				s := strconv.Itoa(len(ops))
+				op := "insert_before"
+				if r.Intn(2) == 0 {
+					op, after = "insert_after", append(after, s)
+				} else {
+					before = append(before, s)
+				}
+				ops = append(ops, Op{Op: op, Loc: l.loc(i), Paras: []NewPara{{Text: s}}})
+			}
+			want = append(append(append(want, before...), text...), after...)
+		}
+		if len(ops) == 0 {
+			continue
+		}
+		for _, o := range ops {
+			name = append(name, o.Op+" "+o.Loc)
+		}
+		check(l, src, strings.Join(name, ", "), ops, strings.Join(want, "|"))
+	}
+}
+
 // charShapeDoc gives s0/p1 ("1. 개요") character shape 6.
 func charShapeDoc(t *testing.T) []byte {
 	t.Helper()

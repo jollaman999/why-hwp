@@ -121,7 +121,7 @@ func Apply(src []byte, spec *Spec, opt Options) (*Result, error) {
 		return nil, err
 	}
 	for _, s := range ed.secs {
-		if err := ed.settleDeletes(s); err != nil {
+		if err := ed.settle(s); err != nil {
 			return nil, err
 		}
 		out, err := ed.render(s)
@@ -760,7 +760,7 @@ func (ed *editor) run(o *Op) error {
 		// One deletion range from the start of the first run to the end of
 		// the last, so pictures and fields in the paragraph go with it.
 		// The paragraph break goes with it, except for the last paragraph of
-		// a list: its break stays and settleDeletes deletes the one before.
+		// a list: its break stays and settle deletes the one before.
 		pfx := p.sec.pfx
 		id := ed.mark()
 		e.runHead[0] = append(e.runHead[0], fmt.Sprintf("<%s:t>%s</%s:t>", pfx, ed.deleteBegin(pfx, id), pfx))
@@ -1063,7 +1063,7 @@ const (
 	orderInside = 2
 )
 
-// settleDeletes finishes the delete ops of a section. What the deletion of
+// settle finishes the insert and delete ops of a section. What the deletion of
 // the last paragraphs of a list does to the paragraph before them, and where
 // new paragraphs between them go, depends on every op, so it is decided here
 // and not in the order of the ops.
@@ -1071,48 +1071,162 @@ const (
 // Tracked, the last paragraph keeps its break and the break before the first
 // of the deleted ones is deleted instead, as Hancom Office does. That would
 // join paragraphs added there with the one before, so they go after the last.
-// When a list is deleted as a whole its last paragraph stays, empty.
-func (ed *editor) settleDeletes(s *section) error {
-	deleted := func(p *para) bool { return p.edit != nil && p.edit.owner == "delete" }
+// When a list is deleted as a whole its last paragraph stays, empty. Tracked
+// deletions the input has count like those of the ops.
+func (ed *editor) settle(s *section) error {
+	changed := false
+	for _, p := range s.paras {
+		if e := p.edit; e != nil && (len(e.before)+len(e.after) > 0 || e.owner == "delete") {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	var input map[int64]hwpx.Deleted
+	if bytes.Contains(s.raw, []byte("deleteEnd")) {
+		var err error
+		if input, err = hwpx.Deletions(s.raw); err != nil {
+			return fmt.Errorf("%s: %w", s.name, err)
+		}
+	}
+	was := func(p *para) hwpx.Deleted { return input[int64(p.tagEnd)] }
 	for _, last := range s.paras {
-		if !deleted(last) || !isLast(last) || last.gone() {
+		if !isLast(last) || last.gone() {
 			continue
 		}
-		list := last.cont.paras
-		first := len(list) - 1
+		if len(input) > 0 {
+			if err := ed.settleJoined(last.cont.paras, was); err != nil {
+				return err
+			}
+		}
+		if err := ed.settleDeletes(s, last, was); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settleJoined moves the paragraphs added between paragraphs of list that a
+// deletion of the input joins, where they would become part of one of them:
+// before the first when nothing is left of the paragraphs in front of the
+// place, or when they were to go before one that has content, else after the
+// last.
+func (ed *editor) settleJoined(list []*para, was func(*para) hwpx.Deleted) error {
+	for i := 0; i < len(list); i++ {
+		first := i
+		for i < len(list)-1 && was(list[i]).Break {
+			i++
+		}
+		if i == first {
+			continue
+		}
+		left, right := first, i // the first and the last with something left
+		for left < i && was(list[left]).All {
+			left++
+		}
+		for right > left && was(list[right]).All {
+			right--
+		}
+		var before, after []string
+		for k := first; k <= i; k++ {
+			e := list[k].edit
+			if e == nil {
+				continue
+			}
+			if k > first {
+				if k <= right {
+					before = append(before, e.before...)
+				} else {
+					after = append(after, e.before...)
+				}
+				e.before = nil
+			}
+			if k < left {
+				before = append(before, e.after...)
+			} else {
+				after = append(after, e.after...)
+			}
+			e.after = nil
+		}
+		if len(before) > 0 {
+			e, err := ed.edit(list[first])
+			if err != nil {
+				return err
+			}
+			e.before = append(e.before, before...)
+		}
+		if len(after) > 0 {
+			e, err := ed.edit(list[i])
+			if err != nil {
+				return err
+			}
+			e.after = after
+		}
+	}
+	return nil
+}
+
+// settleDeletes finishes the delete ops at the end of the list last is the
+// last paragraph of.
+func (ed *editor) settleDeletes(s *section, last *para, was func(*para) hwpx.Deleted) error {
+	deleted := func(p *para) bool { return p.edit != nil && p.edit.owner == "delete" }
+	list := last.cont.paras
+	first := len(list)
+	if !ed.opt.Track {
 		for first > 0 && deleted(list[first-1]) {
 			first--
 		}
-		if !ed.opt.Track {
-			added := 0
-			for _, p := range list[first:] {
-				added += len(p.edit.before) + len(p.edit.after)
-			}
-			if first == 0 && added == 0 {
-				return fmt.Errorf("%s to %s are all paragraphs of their %s; keep one and use set_text on it", list[0].loc, last.loc, contName(last.cont))
-			}
+		added := 0
+		for _, p := range list[first:] {
+			added += len(p.edit.before) + len(p.edit.after)
+		}
+		if first == 0 && added == 0 {
+			return fmt.Errorf("%s to %s are all paragraphs of their %s; keep one and use set_text on it", list[0].loc, last.loc, contName(last.cont))
+		}
+		return nil
+	}
+	any := false
+	for ; first > 0; first-- {
+		p := list[first-1]
+		if deleted(p) {
+			any = true
 			continue
 		}
-		if first == 0 {
-			continue
+		// A deletion of the input that went the same way took the break of p,
+		// or that of the paragraph before p when p is the last.
+		if !was(p).All || !was(p).Break && (p != last || first < 2 || !was(list[first-2]).Break) {
+			break
 		}
-		prev := list[first-1]
-		pe, err := ed.edit(prev)
-		if err != nil {
-			return err
-		}
+	}
+	if !any || first == 0 {
+		return nil
+	}
+	prev := list[first-1]
+	pe, err := ed.edit(prev)
+	if err != nil {
+		return err
+	}
+	if !was(prev).Break {
 		id := ed.mark()
 		if err := ed.placeEnd(prev, pe, ed.deleteBegin(s.pfx, id)+ed.deleteEnd(s.pfx, id, true)); err != nil {
 			return err
 		}
-		added := pe.after
-		pe.after = nil
-		for _, p := range list[first:] {
+	}
+	added := pe.after
+	pe.after = nil
+	for _, p := range list[first:] {
+		if p.edit != nil {
 			added = append(append(added, p.edit.before...), p.edit.after...)
 			p.edit.before, p.edit.after = nil, nil
 		}
-		last.edit.after = added
 	}
+	le, err := ed.edit(last)
+	if err != nil {
+		return err
+	}
+	le.after = added
 	return nil
 }
 
