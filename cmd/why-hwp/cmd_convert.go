@@ -132,6 +132,9 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	if check != nil {
 		checkProofMarks(ctx, stderr, in, src, res.Out)
 	}
+	if *eng == "hancom" && (f == hancom.HWP || f == hancom.HWPX) {
+		checkHiddenComments(ctx, stderr, in, src, res.Out)
+	}
 	fmt.Fprintf(stdout, "%s: %s, %d bytes, md5 %s\n", res.Out, res.Format, res.Size, res.MD5)
 	return 0
 }
@@ -279,6 +282,39 @@ func checkTrackChanges(ctx context.Context, want int, out string) error {
 		return fmt.Errorf("count tracked changes in the output: %w", err)
 	}
 	return trackChangeLoss(want, got)
+}
+
+// checkHiddenComments warns when the file out Hancom Office wrote lost hidden
+// comments of in: at its High document security, the default, Hancom Office
+// opens a document without the text of its hidden comments.
+func checkHiddenComments(ctx context.Context, stderr io.Writer, name, in, out string) {
+	want, err := hiddenComments(ctx, in)
+	if err != nil || want == 0 {
+		return
+	}
+	got, err := hiddenComments(ctx, out)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "why-hwp convert: warning: %s: cannot check the output for lost hidden comments: %v\n", name, err)
+	case got < want:
+		fmt.Fprintf(stderr, "why-hwp convert: warning: %s: %d of %d hidden comments were lost: Hancom Office leaves them out unless its document security is Low; -engine builtin keeps them\n", name, want-got, want)
+	}
+}
+
+// hiddenComments counts the hidden comments with text in name. Tests replace
+// it.
+var hiddenComments = func(ctx context.Context, name string) (int, error) {
+	found, err := engine.Inspect(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, note := range found.Notes {
+		if note.Kind == model.InComment && strings.TrimSpace(note.Text) != "" {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // trackChangeLoss fails when the output has fewer tracked changes than the

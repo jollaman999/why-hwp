@@ -48,9 +48,11 @@ try {
     Out-Line ('registermodule ' + $reg)
 
     # The window is hidden, so a message box would wait forever. Saving a
-    # document with tracked changes as PDF or TEXT asks "save in this format?";
-    # 0x10000 answers such Yes/No boxes with Yes.
-    $hwp.SetMessageBoxMode(0x10000) | Out-Null
+    # document with tracked changes as PDF or TEXT asks "save in this format?",
+    # and opening one with hidden comments asks "open it without them?" when the
+    # document security of Hwp is High, as it is after installing. 0x10000
+    # answers Yes/No boxes with Yes, 0x1000 Yes/No/Cancel boxes.
+    $hwp.SetMessageBoxMode(0x11000) | Out-Null
 
     if (-not $hwp.Open($in, $openFormat, 'forceopen:true')) {
         throw 'Hwp could not open the input'

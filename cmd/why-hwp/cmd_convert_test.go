@@ -417,3 +417,90 @@ func TestConvertCheckedKeepsOutput(t *testing.T) {
 	}
 	assertEmptyDir(t, tmp)
 }
+
+// convert -engine hancom warns when the output has fewer hidden comments
+// with text than the input, whose count skips emptied ones.
+func TestCheckHiddenComments(t *testing.T) {
+	count := hiddenComments
+	t.Cleanup(func() { hiddenComments = count })
+	for _, tc := range []struct {
+		in, out int
+		outErr  error
+		want    string
+	}{
+		{2, 0, nil, "2 of 2 hidden comments were lost"},
+		{2, 2, nil, ""},
+		{0, 0, errors.New("x"), ""},
+		{1, 0, errors.New("broken"), "cannot check the output for lost hidden comments: broken"},
+	} {
+		hiddenComments = func(_ context.Context, name string) (int, error) {
+			if name == "in" {
+				return tc.in, nil
+			}
+			return tc.out, tc.outErr
+		}
+		var errOut bytes.Buffer
+		checkHiddenComments(context.Background(), &errOut, "a.hwp", "in", "out")
+		if got := errOut.String(); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%d -> %d, %v: got %q, want %q", tc.in, tc.out, tc.outErr, got, tc.want)
+		}
+	}
+	hiddenComments = count
+
+	comment := func(paras string) string {
+		return `<hp:run charPrIDRef="0"><hp:ctrl><hp:hiddenComment><hp:subList>` + paras + `</hp:subList></hp:hiddenComment></hp:ctrl></hp:run>`
+	}
+	text := `<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>note</hp:t></hp:run></hp:p>`
+	empty := `<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"/></hp:p>`
+	name := filepath.Join(t.TempDir(), "c.hwpx")
+	insertRuns(t, "../../testdata/sample.hwpx", name, comment(text)+comment(empty))
+	if n, err := hiddenComments(context.Background(), name); err != nil || n != 1 {
+		t.Errorf("hiddenComments = %d, %v, want 1", n, err)
+	}
+}
+
+// insertRuns copies the HWPX file src to dst with runs added to the end of
+// the first paragraph of its first section.
+func insertRuns(t *testing.T, src, dst, runs string) {
+	t.Helper()
+	zr, err := zip.OpenReader(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	f, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zw := zip.NewWriter(f)
+	for _, e := range zr.File {
+		if e.Name != "Contents/section0.xml" {
+			if err := zw.Copy(e); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		r, err := e.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		_, err = b.ReadFrom(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := strings.Replace(b.String(), "</hp:run>", "</hp:run>"+runs, 1)
+		w, err := zw.Create(e.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
