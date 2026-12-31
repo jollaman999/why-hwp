@@ -1036,13 +1036,14 @@ func checkDeletes(t *testing.T, src []byte, l deleteList, name string, ops []Op,
 
 // Deleting several paragraphs gives the same result in any order.
 // The paragraph after a deleted one loses its stored lines, which leave room
-// for the deleted one; the others keep theirs.
+// for the deleted one; the others keep theirs, except in a text box, where
+// each paragraph is drawn at its stored place.
 func TestDeleteDropsNextLines(t *testing.T) {
 	line := func(text string, vertpos int) string {
 		return strings.TrimSuffix(xp(xt(text)), "</hp:p>") + fmt.Sprintf(`<hp:linesegarray><hp:lineseg textpos="0" vertpos="%d"/></hp:linesegarray></hp:p>`, vertpos)
 	}
 	abcd := line("A", 0) + line("B", 1600) + line("C", 3200) + line("D", 4800)
-	src := withParas(t, abcd, xp(xtable(abcd)))
+	src := withParas(t, abcd, xp(xtable(abcd)), xp(xbox(abcd)))
 	for _, tc := range []struct {
 		name  string
 		track bool
@@ -1066,6 +1067,10 @@ func TestDeleteDropsNextLines(t *testing.T) {
 				t.Errorf("%s: %s has stored lines: %v, want %v", tc.name, loc, got, want)
 			}
 		}
+	}
+	box := paraXML(t, applyOps(t, src, false, Op{Op: "delete", Loc: "s0/p15#box/p1"}).Data, "s0/p15")
+	if n := strings.Count(box, "<hp:linesegarray>"); n != 1 || !strings.Contains(box, `vertpos="0"`) {
+		t.Errorf("text box: %d paragraphs have stored lines, want the first only: %s", n, box)
 	}
 }
 

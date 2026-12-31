@@ -619,17 +619,18 @@ func isLast(p *para) bool {
 	return p.cont.paras[len(p.cont.paras)-1] == p
 }
 
-// nextKept returns the sibling after p, a deleted paragraph, when it is not
-// deleted, or nil.
-func nextKept(p *para) *para {
-	i := slices.Index(p.cont.paras, p) + 1
-	if i == 0 || i == len(p.cont.paras) {
-		return nil
+// nextKept returns the paragraphs whose stored lines leave room for p, a
+// deleted one: the next, and in a text box, note or memo, where each is drawn
+// at its stored place, all up to the next deleted one.
+func nextKept(p *para) []*para {
+	next := p.cont.paras[slices.Index(p.cont.paras, p)+1:]
+	if i := slices.IndexFunc(next, func(q *para) bool { return q.edit != nil && q.edit.deleted }); i >= 0 {
+		next = next[:i]
 	}
-	if q := p.cont.paras[i]; q.edit == nil || !q.edit.deleted {
-		return q
+	if p.cont.sc == nil && len(next) > 1 {
+		next = next[:1]
 	}
-	return nil
+	return next
 }
 
 func (ed *editor) run(o *Op) error {
@@ -1273,8 +1274,10 @@ func (ed *editor) render(s *section) ([]byte, error) {
 			continue
 		}
 		// The stored lines of the next paragraph leave room for the deleted one.
-		if q := nextKept(p); q != nil && q.ls[0] >= 0 && (q.edit == nil || !q.edit.dirty) {
-			add(q.ls[0], q.ls[1], orderInside, "")
+		for _, q := range nextKept(p) {
+			if q.ls[0] >= 0 && (q.edit == nil || !q.edit.dirty) {
+				add(q.ls[0], q.ls[1], orderInside, "")
+			}
 		}
 	}
 	for _, p := range s.paras {
