@@ -3,6 +3,7 @@ package apply
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"io"
 	"math/rand"
 	"os"
@@ -1034,6 +1035,40 @@ func checkDeletes(t *testing.T, src []byte, l deleteList, name string, ops []Op,
 }
 
 // Deleting several paragraphs gives the same result in any order.
+// The paragraph after a deleted one loses its stored lines, which leave room
+// for the deleted one; the others keep theirs.
+func TestDeleteDropsNextLines(t *testing.T) {
+	line := func(text string, vertpos int) string {
+		return strings.TrimSuffix(xp(xt(text)), "</hp:p>") + fmt.Sprintf(`<hp:linesegarray><hp:lineseg textpos="0" vertpos="%d"/></hp:linesegarray></hp:p>`, vertpos)
+	}
+	abcd := line("A", 0) + line("B", 1600) + line("C", 3200) + line("D", 4800)
+	src := withParas(t, abcd, xp(xtable(abcd)))
+	for _, tc := range []struct {
+		name  string
+		track bool
+		ops   []Op
+		want  map[string]bool // whether the paragraph has stored lines
+	}{
+		{"one", false, []Op{{Op: "delete", Loc: "s0/p11"}},
+			map[string]bool{"s0/p10": true, "s0/p11": false, "s0/p12": true}},
+		{"two", false, []Op{{Op: "delete", Loc: "s0/p11"}, {Op: "delete", Loc: "s0/p12"}},
+			map[string]bool{"s0/p10": true, "s0/p11": false}},
+		{"in a cell", false, []Op{{Op: "delete", Loc: "s0/p14/t0/r0/c0/p1"}},
+			map[string]bool{"s0/p10": true, "s0/p13": true, "s0/p14/t0/r0/c0/p0": true, "s0/p14/t0/r0/c0/p1": false, "s0/p14/t0/r0/c0/p2": true}},
+		{"next one edited", false, []Op{{Op: "delete", Loc: "s0/p11"}, {Op: "set_text", Loc: "s0/p12", Text: str("c")}},
+			map[string]bool{"s0/p10": true, "s0/p11": false, "s0/p12": true}},
+		{"tracked", true, []Op{{Op: "delete", Loc: "s0/p11"}},
+			map[string]bool{"s0/p10": true, "s0/p11": false, "s0/p12": true, "s0/p13": true}},
+	} {
+		data := applyOps(t, src, tc.track, tc.ops...).Data
+		for loc, want := range tc.want {
+			if got := strings.Contains(paraXML(t, data, loc), "linesegarray"); got != want {
+				t.Errorf("%s: %s has stored lines: %v, want %v", tc.name, loc, got, want)
+			}
+		}
+	}
+}
+
 func TestDeleteOrder(t *testing.T) {
 	src, lists := deleteDoc(t)
 	for _, l := range lists {

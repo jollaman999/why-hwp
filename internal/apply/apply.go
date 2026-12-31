@@ -6,7 +6,8 @@
 // on the original part, so paragraphs that are not edited, namespace
 // prefixes and attribute order stay exactly as they were. Edited
 // paragraphs lose their hp:linesegarray (cached line layout), which Hancom
-// Office rebuilds; a stale one makes it stop laying out the document.
+// Office rebuilds; a stale one makes it stop laying out the document. So
+// does the paragraph after a deleted one, whose place it gets.
 package apply
 
 import (
@@ -17,6 +18,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -615,6 +617,19 @@ func (ed *editor) placeEnd(p *para, e *paraEdit, x string) error {
 
 func isLast(p *para) bool {
 	return p.cont.paras[len(p.cont.paras)-1] == p
+}
+
+// nextKept returns the sibling after p, a deleted paragraph, when it is not
+// deleted, or nil.
+func nextKept(p *para) *para {
+	i := slices.Index(p.cont.paras, p) + 1
+	if i == 0 || i == len(p.cont.paras) {
+		return nil
+	}
+	if q := p.cont.paras[i]; q.edit == nil || !q.edit.deleted {
+		return q
+	}
+	return nil
 }
 
 func (ed *editor) run(o *Op) error {
@@ -1252,6 +1267,15 @@ func (ed *editor) render(s *section) ([]byte, error) {
 	var ps []patch
 	add := func(pos, end, order int, data string) {
 		ps = append(ps, patch{pos: pos, end: end, order: order, seq: len(ps), data: data})
+	}
+	for _, p := range s.paras {
+		if p.edit == nil || !p.edit.deleted || p.gone() {
+			continue
+		}
+		// The stored lines of the next paragraph leave room for the deleted one.
+		if q := nextKept(p); q != nil && q.ls[0] >= 0 && (q.edit == nil || !q.edit.dirty) {
+			add(q.ls[0], q.ls[1], orderInside, "")
+		}
 	}
 	for _, p := range s.paras {
 		e := p.edit
