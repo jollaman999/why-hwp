@@ -189,3 +189,28 @@ func editSampleParts(t *testing.T, edits map[string]func(string) string) string 
 	}
 	return name
 }
+
+// A caption of a table in a header, and a note in that caption, are found with
+// the header.
+func TestInspectNotesInsideNotes(t *testing.T) {
+	needEngine(t)
+	m := &paraMaker{}
+	table := m.object("tbl", `pageBreak="CELL" repeatHeader="1" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="3" noAdjust="0"`) + shapeSize +
+		`<hp:caption side="BOTTOM" fullSz="0" width="8504" gap="850" lastWidth="20000">` + listStart + para("0", `<hp:t>캡션 010-1234-5678</hp:t>`) + listEnd + `</hp:caption>` +
+		`<hp:inMargin left="510" right="510" top="141" bottom="141"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="3">` + listStart + para("0", "") + listEnd +
+		`<hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="20000" height="282"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc></hp:tr></hp:tbl>`
+	in := editSample(t, func(s string) string {
+		return strings.Replace(s, "</hs:sec>", para("0", `<hp:ctrl><hp:header id="5" applyPageType="BOTH">`+listStart+para("0", `<hp:t>머리말</hp:t>`+table)+listEnd+`</hp:header></hp:ctrl>`)+"</hs:sec>", 1)
+	})
+	r, err := Inspect(testCtx(t), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, n := range r.Notes {
+		kinds = append(kinds, n.Kind)
+	}
+	if got := strings.Join(kinds, " "); got != "header caption" || len(r.Personal) != 1 {
+		t.Errorf("notes %q and %d personal, want header, caption and 1", got, len(r.Personal))
+	}
+}

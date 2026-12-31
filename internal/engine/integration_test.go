@@ -215,6 +215,13 @@ func TestConvertPDFDownloadsFonts(t *testing.T) {
 	}
 	ctx := testCtx(t)
 	src := filepath.Join("..", "..", "testdata", "sample.hwp")
+	// Tests before this one can have downloaded the fonts.
+	if _, err := get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	empty, oldCache := t.TempDir(), userCacheDir
+	userCacheDir = func() (string, error) { return empty, nil }
+	t.Cleanup(func() { userCacheDir = oldCache })
 	urls := planURLs(t, ctx, src)
 	if len(urls) == 0 {
 		t.Fatal("font-plan on an empty font cache asked for no fonts")
