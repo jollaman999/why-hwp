@@ -105,6 +105,8 @@ pub fn pdf_options(doc: &mut DocumentCore, data: &[u8], input: &str) -> Result<P
             doc.populate_external_images_from_dir(parent);
         }
     }
+    // Hancom Office grows a text box to its text when it opens a document.
+    doc.why_hwp_grow_text_boxes();
     Ok(options)
 }
 

@@ -571,6 +571,29 @@ On Windows and with the Windows font folder only el-school.hwp changes: its
 7.21 pt, where Hancom Office's is 7.03 pt. The reference has another code
 point there, so the verdict does not count it either way.
 
+## Text box height patch
+
+`patches/rhwp-zzzzzz-boxgrow.patch` draws a text box as tall as its text.
+Hancom Office 2024 grows a box whose size is not protected when it opens a
+document, to the lines plus the inner margins, and moves the text after it.
+What it saves has the first height in `hp:sz` and the grown one in `hp:curSz`
+only. rhwp took `hp:sz` and cut the text off at the bottom of the box. The
+patch adds `DocumentCore::why_hwp_grow_text_boxes`, which `render`, PDF output
+and `pagemap` call before they draw. It looks at rectangles whose text has no
+stored lines, as after an edit, or whose current height is larger than the
+common one, and lays the pages out again when one grew. HWP and HWPX output
+does not call it, so what is written stays the same.
+
+The same patch draws a box that takes the room of whole lines
+(`textWrap="TOP_AND_BOTTOM"`, placed by its paragraph) above the text of its
+paragraph. The stored first line comes after the room of the box, which rhwp
+took into account for pictures only: it drew the box over the text and left
+the room above it empty. When a box grows, the stored lines after it on the
+page move down with it. Lines nobody stored were drawn from the top of the
+paragraph, under the box; they are moved below it when they are drawn. Boxes
+from a file with and without stored lines are now at the heights and the text
+at the places Hancom Office 2024 prints them.
+
 ## Proofreading mark patch
 
 `patches/rhwp-zzz-proofmarks.patch` is the source part of rhwp pull request

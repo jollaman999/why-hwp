@@ -1,0 +1,380 @@
+# rhwp text boxes for why-hwp: draw a text box as tall as its text, above the text of its
+# paragraph.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzz-zhiddencomment.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# Hancom Office 2024 grows a box whose size is not protected when it opens a document and
+# saves the grown height in hp:curSz only. rhwp drew hp:sz and cut the text off.
+# DocumentCore::why_hwp_grow_text_boxes is called before drawing, never before writing.
+#
+# A box with textWrap="TOP_AND_BOTTOM" placed by its paragraph stands above the text of
+# that paragraph: the stored first line comes after the room of the box. rhwp took that
+# into account for pictures only and drew a box over the text. Lines nobody stored were
+# drawn from the top of the paragraph and are moved below the box when they are drawn.
+--- a/src/document_core/commands/mod.rs
++++ b/src/document_core/commands/mod.rs
+@@ -55,0 +56 @@
++mod why_hwp_box_growth;
+--- /dev/null
++++ b/src/document_core/commands/why_hwp_box_growth.rs
+@@ -0,0 +1,212 @@
++//! 글상자를 글에 맞춰 늘린다.
++//!
++//! 한/글은 문서를 열 때 크기를 고정하지 않은 글상자를 글 끝까지 늘리고, 뒤 글을 그만큼 밀어낸다.
++//! 저장본에는 늘린 높이가 `curSz` 에만 남고 `sz` 는 처음 높이 그대로다(한/글 2024 에서 확인).
++//! 다른 도구가 글을 고친 글상자는 저장 줄이 없어 늘린 높이가 어디에도 없다. 두 경우만 여기서
++//! 다룬다. 저장 줄이 온전한 글상자는 건드리지 않는다.
++//!
++//! 저장에는 쓰지 않는다. 그리기와 쪽 나눔 직전에만 부른다.
++
++use crate::document_core::DocumentCore;
++use crate::model::control::Control;
++use crate::model::paragraph::{LineSeg, Paragraph};
++use crate::model::shape::{CommonObjAttr, RectangleShape, ShapeObject};
++use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
++use crate::renderer::style_resolver::ResolvedStyleSet;
++use crate::renderer::float_placement::is_para_topbottom_float;
++use crate::renderer::{hwpunit_to_px, px_to_hwpunit, stored_gap_holds_own_topbottom_object};
++
++impl DocumentCore {
++    /// 글이 넘치는 글상자를 늘리고, 하나라도 늘었으면 쪽을 다시 나눈다.
++    pub fn why_hwp_grow_text_boxes(&mut self) -> bool {
++        let mut sections = std::mem::take(&mut self.document.sections);
++        let mut grown = false;
++        for section in &mut sections {
++            let bands: Vec<Option<CommonObjAttr>> =
++                section.paragraphs.iter().map(band_box).collect();
++            grown |= grow_paragraphs(&mut section.paragraphs, &self.styles, self.dpi);
++            for (index, before) in bands.iter().enumerate() {
++                if let Some(before) = before {
++                    move_stored_lines(&mut section.paragraphs, index, before, self.dpi);
++                }
++            }
++        }
++        self.document.sections = sections;
++        if grown {
++            self.rebuild_derived_state();
++        }
++        grown
++    }
++}
++
++/// 문단에 하나뿐인 문단 기준 자리차지 글상자.
++fn band_box(para: &Paragraph) -> Option<CommonObjAttr> {
++    let mut bands = para.controls.iter().filter_map(|control| match control {
++        Control::Shape(shape) if is_para_topbottom_float(shape.common()) => Some(shape.common()),
++        _ => None,
++    });
++    let band = bands.next()?;
++    bands.next().is_none().then(|| band.clone())
++}
++
++/// 저장 줄이 늘기 전 글상자의 자리를 비워 두었으면 그 줄부터 쪽 끝까지 늘어난 만큼 내린다.
++/// 늘어난 높이가 이미 든 저장 줄(한/글이 늘려서 저장한 파일)은 그대로 둔다.
++fn move_stored_lines(paragraphs: &mut [Paragraph], index: usize, before: &CommonObjAttr, dpi: f64) {
++    let Some(after) = band_box(&paragraphs[index]) else {
++        return;
++    };
++    let by = after.height as i32 - before.height as i32;
++    let held = |common: &CommonObjAttr| {
++        let height = hwpunit_to_px(common.height as i32, dpi);
++        stored_gap_holds_own_topbottom_object(paragraphs, index, common, height, dpi)
++    };
++    if by <= 0 || held(&after) || !held(before) {
++        return;
++    }
++    let mut last = i32::MIN;
++    for para in &mut paragraphs[index..] {
++        for line in &mut para.line_segs {
++            if line.vertical_pos < last {
++                return; // 다음 쪽
++            }
++            last = line.vertical_pos;
++            line.vertical_pos = line.vertical_pos.saturating_add(by);
++        }
++    }
++}
++
++fn grow_paragraphs(paragraphs: &mut [Paragraph], styles: &ResolvedStyleSet, dpi: f64) -> bool {
++    let mut grown = false;
++    for para in paragraphs {
++        let mut inline_grown = false;
++        for control in &mut para.controls {
++            grown |= match control {
++                Control::Table(table) => {
++                    let mut any = false;
++                    for cell in &mut table.cells {
++                        any |= grow_paragraphs(&mut cell.paragraphs, styles, dpi);
++                    }
++                    any
++                }
++                Control::Header(x) => grow_paragraphs(&mut x.paragraphs, styles, dpi),
++                Control::Footer(x) => grow_paragraphs(&mut x.paragraphs, styles, dpi),
++                Control::Footnote(x) => grow_paragraphs(&mut x.paragraphs, styles, dpi),
++                Control::Endnote(x) => grow_paragraphs(&mut x.paragraphs, styles, dpi),
++                Control::Shape(shape) => {
++                    let inner = shape
++                        .drawing_mut()
++                        .and_then(|drawing| drawing.text_box.as_mut())
++                        .is_some_and(|text_box| {
++                            grow_paragraphs(&mut text_box.paragraphs, styles, dpi)
++                        });
++                    let own = match shape.as_mut() {
++                        ShapeObject::Rectangle(rect) => grow_box(rect, styles, dpi),
++                        _ => false,
++                    };
++                    inline_grown |= own && shape.common().treat_as_char;
++                    inner || own
++                }
++                _ => false,
++            };
++        }
++        // 글자처럼 취급한 글상자가 든 줄은 늘어난 높이로 다시 세운다.
++        if inline_grown {
++            if let Some(width) = para.line_segs.first().map(|line| line.segment_width) {
++                para.replace_line_segs(Vec::new());
++                let frame = ParagraphBox::content_width_px(hwpunit_to_px(width, dpi), dpi);
++                reflow_line_segs(para, frame, styles, dpi);
++            }
++        }
++    }
++    grown
++}
++
++fn grow_box(rect: &mut RectangleShape, styles: &ResolvedStyleSet, dpi: f64) -> bool {
++    let common = &rect.common;
++    let attr = &rect.drawing.shape_attr;
++    let Some(text_box) = rect.drawing.text_box.as_ref() else {
++        return false;
++    };
++    let height = common.height as i32;
++    let current = attr.current_height as i32;
++    let unsaved = text_box.paragraphs.iter().any(lines_not_saved);
++    let saved_grown = !attr.current_height_was_zero && current > height;
++    if common.size_protect
++        || height <= 0
++        || attr.original_height as i32 <= 0
++        || attr.group_level != 0
++        || attr.rotation_angle != 0
++        || attr.render_b != 0.0
++        || attr.render_c != 0.0
++        || text_box.list_attr & 0x07 != 0
++        || text_box.paint_clip.is_some()
++        || !(unsaved || saved_grown)
++    {
++        return false;
++    }
++    let inner_width = common.width as i32
++        - i32::from(text_box.margin_left)
++        - i32::from(text_box.margin_right);
++    if inner_width <= 0 {
++        return false;
++    }
++    let content = content_height(&text_box.paragraphs, inner_width, styles, dpi);
++    let needed = content
++        .saturating_add(i32::from(text_box.margin_top))
++        .saturating_add(i32::from(text_box.margin_bottom));
++    if needed <= height {
++        return false;
++    }
++    rect.common.height = needed as u32;
++    let attr = &mut rect.drawing.shape_attr;
++    attr.current_height = needed as u32;
++    attr.current_height_was_zero = false;
++    attr.render_sy = f64::from(needed) / f64::from(attr.original_height);
++    attr.rotation_center.y = needed / 2;
++    true
++}
++
++/// 글줄을 위에서부터 쌓은 높이. 마지막 줄의 줄 간격은 들지 않는다.
++fn content_height(
++    paragraphs: &[Paragraph],
++    inner_width: i32,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++) -> i32 {
++    let mut end = 0i32;
++    let mut next = 0i32;
++    for (index, para) in paragraphs.iter().enumerate() {
++        let style = styles.para_styles.get(para.para_shape_id as usize);
++        if index > 0 {
++            let before = style.map_or(0.0, |style| style.spacing_before);
++            next = next.saturating_add(px_to_hwpunit(before, dpi));
++        }
++        let composed;
++        let lines = if lines_not_saved(para) {
++            let mut fresh = para.clone();
++            fresh.replace_line_segs(Vec::new());
++            let frame =
++                ParagraphBox::body_for_style(hwpunit_to_px(inner_width, dpi), style, dpi);
++            reflow_line_segs(&mut fresh, frame, styles, dpi);
++            composed = fresh;
++            &composed.line_segs
++        } else {
++            &para.line_segs
++        };
++        for line in lines.iter() {
++            end = next.saturating_add(line.line_height);
++            next = end.saturating_add(line.line_spacing);
++        }
++        let after = style.map_or(0.0, |style| style.spacing_after);
++        next = next.saturating_add(px_to_hwpunit(after, dpi));
++    }
++    end
++}
++
++fn lines_not_saved(para: &Paragraph) -> bool {
++    para.line_segs.is_empty()
++        || para
++            .line_segs
++            .iter()
++            .any(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
++}
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -20134 +20134,11 @@
+-                    .map(|frame| col_area.y + frame.anchor_y);
++                    .map(|frame| col_area.y + frame.anchor_y)
++                    .or_else(|| {
++                        self.shape_origin_in_stored_gap(
++                            &col_node.children,
++                            page_content.section_index,
++                            paragraphs,
++                            *para_index,
++                            *control_index,
++                            para_start_y.get(para_index).copied(),
++                        )
++                    });
+--- a/src/renderer/layout/shape_item.inc.rs
++++ b/src/renderer/layout/shape_item.inc.rs
+@@ -33,0 +34,106 @@
++    /// why-hwp: the paragraph origin of a top-and-bottom shape for which the gap before the
++    /// stored first line of its paragraph was left, as [`stored_gap_holds_own_topbottom_object`]
++    /// tells. The text line is already below that gap, so the shape ends where the line starts,
++    /// as a picture does (#8735), and takes no more room. Only for the one such object of a
++    /// paragraph with text whose first line was drawn in `children`. None when the paragraph
++    /// starts there already: `para_start` is then kept as it is, not rounded another way.
++    ///
++    /// [`stored_gap_holds_own_topbottom_object`]: crate::renderer::stored_gap_holds_own_topbottom_object
++    fn shape_origin_in_stored_gap(
++        &self,
++        children: &[RenderNode],
++        section_index: usize,
++        paragraphs: &[Paragraph],
++        para_index: usize,
++        control_index: usize,
++        para_start: Option<f64>,
++    ) -> Option<f64> {
++        use crate::renderer::float_placement::{signed_hwpunit, topbottom_shape_top_margin_hu};
++        let common = self.only_band_of_text(paragraphs.get(para_index)?, control_index)?;
++        let height = hwpunit_to_px(common.height as i32, self.dpi);
++        if !crate::renderer::stored_gap_holds_own_topbottom_object(
++            paragraphs, para_index, common, height, self.dpi,
++        ) {
++            return None;
++        }
++        let line =
++            picture_footnote::emitted_text_line_top(children, section_index, para_index, 0)?;
++        let above = signed_hwpunit(common.vertical_offset)
++            .saturating_add(topbottom_shape_top_margin_hu(common))
++            .saturating_add(i32::from(common.margin.bottom));
++        let origin = line - height - hwpunit_to_px(above, self.dpi);
++        para_start
++            .is_none_or(|start| (origin - start).abs() >= 1.0)
++            .then_some(origin)
++    }
++
++    /// why-hwp: a top-and-bottom shape when it is the only such object of a paragraph with text.
++    fn only_band_of_text<'a>(
++        &self,
++        para: &'a Paragraph,
++        control_index: usize,
++    ) -> Option<&'a crate::model::shape::CommonObjAttr> {
++        use crate::renderer::float_placement::is_para_topbottom_float;
++        let Control::Shape(shape) = para.controls.get(control_index)? else {
++            return None;
++        };
++        let bands = para.controls.iter().filter(|control| match control {
++            Control::Table(table) => is_para_topbottom_float(&table.common),
++            Control::Picture(picture) => is_para_topbottom_float(&picture.common),
++            Control::Shape(shape) => is_para_topbottom_float(shape.common()),
++            _ => false,
++        });
++        (!self.profile.get().session_edited()
++            && !matches!(shape.as_ref(), ShapeObject::Ole(_))
++            && is_para_topbottom_float(shape.common())
++            && super::composer::shape_caption_for_layout(shape).is_none()
++            && para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}')
++            && bands.count() == 1)
++            .then(|| shape.common())
++    }
++
++    /// why-hwp: lines nobody stored are drawn from the top of the paragraph, where a
++    /// top-and-bottom shape without an offset stands too. Its room is already in the flow;
++    /// move the lines below the shape, as Hancom Office lays them.
++    fn move_lines_below_shape(
++        &self,
++        children: &mut [RenderNode],
++        section_index: usize,
++        para: &Paragraph,
++        para_index: usize,
++        control_index: usize,
++        by: f64,
++    ) {
++        let drawn_elsewhere = |(index, control): (usize, &Control)| {
++            index != control_index
++                && matches!(
++                    control,
++                    Control::Table(_)
++                        | Control::Picture(_)
++                        | Control::Shape(_)
++                        | Control::Equation(_)
++                        | Control::Form(_)
++                )
++        };
++        let own_line = |node: &RenderNode| {
++            matches!(&node.node_type, RenderNodeType::TextLine(line)
++                if line.caption_owner.is_none()
++                    && line.section_index == Some(section_index)
++                    && line.para_index == Some(para_index))
++        };
++        if by <= 0.0
++            || !crate::renderer::para_has_no_stored_line_segs(para)
++            || self
++                .only_band_of_text(para, control_index)
++                .is_none_or(|common| common.vertical_offset != 0)
++            || para.controls.iter().enumerate().any(drawn_elsewhere)
++            || picture_footnote::emitted_text_line_top(children, section_index, para_index, 0)
++                .is_none()
++        {
++            return;
++        }
++        for node in children.iter_mut().filter(|node| own_line(node)) {
++            Self::translate_subtree_y(node, by);
++        }
++    }
++
+@@ -969 +1075,20 @@
+-                        result_y = result_y.max(occupied_bottom);
++                        // why-hwp: 저장 gap 에 이미 든 도형은 흐름을 더 밀지 않는다(조판과 같은 답).
++                        let in_stored_gap = self.shape_origin_in_stored_gap(
++                            &col_node.children,
++                            page_content.section_index,
++                            paragraphs,
++                            para_index,
++                            control_index,
++                            para_start_y.get(&para_index).copied(),
++                        );
++                        if in_stored_gap.is_none() {
++                            result_y = result_y.max(occupied_bottom);
++                            self.move_lines_below_shape(
++                                &mut col_node.children,
++                                page_content.section_index,
++                                para,
++                                para_index,
++                                control_index,
++                                result_y - y_offset,
++                            );
++                        }
