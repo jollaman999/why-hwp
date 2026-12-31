@@ -1,0 +1,287 @@
+# rhwp conversions for why-hwp: changes, memos and paragraphs written in less usual ways.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzzz-boxgrow.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# - Hancom Office can write the end of a tracked change once more where the character shape
+#   changes (rhwp sample issue9026/press_release_repeated_hidden_end). The second end made a
+#   new range from the start of the paragraph; it is skipped now.
+# - A tracked change that covers only the end of a field was written to HWPX as an empty
+#   range after hp:fieldEnd (rhwp sample issue7587/track_change_deleted_sections). The marks
+#   at a place are written before the hp:fieldEnd there.
+# - merged="true" is the same as merged="1".
+# - Bodies of memos in captions and hidden comments are written to HWP and read from it.
+# - A list whose every paragraph is deleted and hidden keeps an empty one; an HWP with a
+#   text box without paragraphs could not be opened again.
+--- a/src/model/section_tail.rs
++++ b/src/model/section_tail.rs
+@@ -149,0 +150,10 @@
++                        collect_caption(&table.caption, lists, storage)?;
++                    }
++                    Control::Picture(picture) => {
++                        collect_caption(&picture.caption, lists, storage)?
++                    }
++                    Control::Equation(equation) => {
++                        collect_caption(&equation.caption, lists, storage)?
++                    }
++                    Control::HiddenComment(comment) => {
++                        collect(&comment.paragraphs, lists, storage)?
+@@ -162,0 +173,12 @@
++    // why-hwp: memos in captions and hidden comments have bodies here too.
++    fn collect_caption<'a, S: crate::storage::Storage>(
++        caption: &'a Option<crate::model::shape::Caption>,
++        lists: &mut Vec<(u32, &'a [Paragraph])>,
++        storage: &S,
++    ) -> Result<(), S::Error> {
++        match caption {
++            Some(caption) => collect(&caption.paragraphs, lists, storage),
++            None => Ok(()),
++        }
++    }
++
+@@ -167,0 +190 @@
++        use crate::model::shape::ShapeObject;
+@@ -173 +196 @@
+-        if let crate::model::shape::ShapeObject::Group(group) = shape {
++        if let ShapeObject::Group(group) = shape {
+@@ -178 +201,11 @@
+-        Ok(())
++        let caption = match shape {
++            ShapeObject::Group(group) => &group.caption,
++            ShapeObject::Picture(picture) => &picture.caption,
++            ShapeObject::Chart(chart) => &chart.caption,
++            ShapeObject::Ole(ole) => &ole.caption,
++            shape => match shape.drawing() {
++                Some(drawing) => &drawing.caption,
++                None => return Ok(()),
++            },
++        };
++        collect_caption(caption, lists, storage)
+--- a/src/parser/body_text.rs
++++ b/src/parser/body_text.rs
+@@ -209,0 +210,3 @@
++                    if assign_memo_in_caption(&mut table.caption, number, body) {
++                        return true;
++                    }
+@@ -215,0 +219,15 @@
++                Control::Picture(picture) => {
++                    if assign_memo_in_caption(&mut picture.caption, number, body) {
++                        return true;
++                    }
++                }
++                Control::Equation(equation) => {
++                    if assign_memo_in_caption(&mut equation.caption, number, body) {
++                        return true;
++                    }
++                }
++                Control::HiddenComment(comment) => {
++                    if assign_memo_paragraphs(&mut comment.paragraphs, number, body) {
++                        return true;
++                    }
++                }
+@@ -279 +297,22 @@
+-    false
++    let caption = match shape {
++        ShapeObject::Group(group) => &mut group.caption,
++        ShapeObject::Picture(picture) => &mut picture.caption,
++        ShapeObject::Chart(chart) => &mut chart.caption,
++        ShapeObject::Ole(ole) => &mut ole.caption,
++        shape => match shape.drawing_mut() {
++            Some(drawing) => &mut drawing.caption,
++            None => return false,
++        },
++    };
++    assign_memo_in_caption(caption, number, body)
++}
++
++/// why-hwp: memos in captions, as `section_tail::collect` finds them.
++fn assign_memo_in_caption(
++    caption: &mut Option<crate::model::shape::Caption>,
++    number: u32,
++    body: &mut Option<Vec<Paragraph>>,
++) -> bool {
++    caption
++        .as_mut()
++        .is_some_and(|caption| assign_memo_paragraphs(&mut caption.paragraphs, number, body))
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -814 +814 @@
+-            b"merged" => merged = parse_u8(&attr) == 1,
++            b"merged" => merged = is_true(&attr),
+@@ -2382,0 +2383,4 @@
++    ///
++    /// Where the character shape changes, Hancom Office can write the end of a range that
++    /// has ended in the paragraph once more. Only an end whose range has not begun here
++    /// belongs to one that began in an earlier paragraph.
+@@ -2384,0 +2389,17 @@
++        let mut begun: Vec<(bool, u32, u32)> = Vec::new(); // kind, id and open ranges
++        let repeated: Vec<bool> = self
++            .marks
++            .iter()
++            .map(|(_, mark)| {
++                let seen = begun
++                    .iter_mut()
++                    .find(|(delete, id, _)| *delete == mark.delete && *id == mark.id);
++                match seen {
++                    Some((_, _, open)) if mark.begin => *open += 1,
++                    Some((_, _, 0)) => return true,
++                    Some((_, _, open)) => *open -= 1,
++                    None => begun.push((mark.delete, mark.id, u32::from(mark.begin))),
++                }
++                false
++            })
++            .collect();
+@@ -2388 +2409,2 @@
+-            .rposition(|(_, mark)| mark.delete && !mark.begin);
++            .zip(&repeated)
++            .rposition(|((_, mark), repeated)| mark.delete && !mark.begin && !repeated);
+@@ -2397,0 +2420,17 @@
++            if repeated[i] {
++                // Only the paragraph break can be new.
++                let known = |(_, range): &(u32, RangeTag)| {
++                    range.end == char_count && range.tag >> 24 == kind(&mark)
++                };
++                if mark.para_end && !text.iter().any(known) {
++                    text.push((
++                        mark.id,
++                        RangeTag {
++                            start: text_end,
++                            end: char_count,
++                            tag: tag(kind(&mark), mark.tc_id),
++                        },
++                    ));
++                }
++                continue;
++            }
+@@ -2458,0 +2498,5 @@
++/// why-hwp: whether an `xs:boolean` attribute is true.
++fn is_true(attr: &quick_xml::events::attributes::Attribute) -> bool {
++    matches!(attr.value.as_ref().as_bytes(), b"1" | b"true")
++}
++
+@@ -2469 +2513 @@
+-                        .any(|a| a.key.as_ref().as_bytes() == b"merged" && parse_u8(&a) == 1);
++                        .any(|a| a.key.as_ref().as_bytes() == b"merged" && is_true(&a));
+--- a/src/parser/tracked_viewtext.rs
++++ b/src/parser/tracked_viewtext.rs
+@@ -570,0 +571,13 @@
++/// why-hwp: a list keeps one paragraph, empty, when every one of its is hidden: the last
++/// one of a list cannot lose its end, and a list without a paragraph is refused.
++fn keep_one_paragraph(output: &mut Vec<Node>, pending: Option<Node>) {
++    let Some(mut node) = pending else { return };
++    if output
++        .last()
++        .is_none_or(|n| n.record.tag_id != tags::HWPTAG_PARA_HEADER)
++    {
++        node.record.data[3] |= 0x80;
++        output.push(node);
++    }
++}
++
+@@ -581 +594 @@
+-            pending = None;
++            keep_one_paragraph(&mut output, pending.take());
+@@ -627,0 +641 @@
++    keep_one_paragraph(&mut output, pending);
+--- a/src/serializer/hwpx/section.rs
++++ b/src/serializer/hwpx/section.rs
+@@ -2716,0 +2717,8 @@
++                    markpens.flush_with_storage(
++                        splitter.ir_pos(expected_utf16_pos),
++                        &mut splitter,
++                        &mut text_buf,
++                        para,
++                        &mut cursor,
++                        storage,
++                    )?;
+@@ -2734,0 +2743,8 @@
++                markpens.flush_with_storage(
++                    splitter.ir_pos(expected_utf16_pos),
++                    &mut splitter,
++                    &mut text_buf,
++                    para,
++                    &mut cursor,
++                    storage,
++                )?;
+@@ -2808,0 +2825,8 @@
++                markpens.flush_with_storage(
++                    splitter.ir_pos(expected_utf16_pos),
++                    &mut splitter,
++                    &mut text_buf,
++                    para,
++                    &mut cursor,
++                    storage,
++                )?;
+@@ -2859,0 +2884,8 @@
++                    markpens.flush_with_storage(
++                        splitter.ir_pos(expected_utf16_pos),
++                        &mut splitter,
++                        &mut text_buf,
++                        para,
++                        &mut cursor,
++                        storage,
++                    )?;
+@@ -2885,0 +2918,8 @@
++                markpens.flush_with_storage(
++                    splitter.ir_pos(expected_utf16_pos),
++                    &mut splitter,
++                    &mut text_buf,
++                    para,
++                    &mut cursor,
++                    storage,
++                )?;
+@@ -2946,0 +2987,8 @@
++                markpens.flush_with_storage(
++                    splitter.ir_pos(expected_utf16_pos),
++                    &mut splitter,
++                    &mut text_buf,
++                    para,
++                    &mut cursor,
++                    storage,
++                )?;
+@@ -3054,0 +3103,8 @@
++                markpens.flush_with_storage(
++                    splitter.ir_pos(expected_utf16_pos),
++                    &mut splitter,
++                    &mut text_buf,
++                    para,
++                    &mut cursor,
++                    storage,
++                )?;
+@@ -3100,0 +3157,8 @@
++            markpens.flush_with_storage(
++                splitter.ir_pos(expected_utf16_pos),
++                &mut splitter,
++                &mut text_buf,
++                para,
++                &mut cursor,
++                storage,
++            )?;
+@@ -3122,0 +3187,8 @@
++            markpens.flush_with_storage(
++                splitter.ir_pos(expected_utf16_pos),
++                &mut splitter,
++                &mut text_buf,
++                para,
++                &mut cursor,
++                storage,
++            )?;
+@@ -3162,0 +3235,8 @@
++                markpens.flush_with_storage(
++                    splitter.ir_pos(expected_utf16_pos),
++                    &mut splitter,
++                    &mut text_buf,
++                    para,
++                    &mut cursor,
++                    storage,
++                )?;
+@@ -3179,0 +3260,8 @@
++            markpens.flush_with_storage(
++                splitter.ir_pos(expected_utf16_pos),
++                &mut splitter,
++                &mut text_buf,
++                para,
++                &mut cursor,
++                storage,
++            )?;

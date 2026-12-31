@@ -342,6 +342,22 @@ control, away from the changes around it.
 with the records Hancom Office 2024 writes: rhwp had its paragraphs one level
 too deep and a shorter list header.
 
+`patches/rhwp-zzzzzz-changes.patch` converts what is written in less usual
+ways:
+
+- Hancom Office can write the end of a change once more where the character
+  shape changes (rhwp sample issue9026). The second end made a new range from
+  the start of the paragraph, so text nobody changed became an insertion or a
+  deletion in the HWP. It is skipped now.
+- A change that covers only the end of a field (rhwp sample issue7587) went to
+  HWPX as an empty range after `fieldEnd`, and why-hwp refused the result. The
+  marks at a place are now written before the `fieldEnd` there.
+- `merged="true"` is the same as `merged="1"`.
+- The bodies of memos in captions and in hidden comments are written to HWP and
+  read from it.
+- A text box whose only paragraph is deleted along with its break keeps an
+  empty paragraph; the HWP had none, and could not be opened again.
+
 Of the 18 documents the layout patches were measured with, the PDF, TXT and
 HWP outputs are the same byte for byte before and after the three patches. The
 HWPX outputs differ only for the two HWP documents with memos, by the memo
