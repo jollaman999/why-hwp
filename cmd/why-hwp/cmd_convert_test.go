@@ -504,3 +504,31 @@ func insertRuns(t *testing.T, src, dst, runs string) {
 		t.Fatal(err)
 	}
 }
+
+// The views of an HWP tell its tracked changes apart also when all of them
+// are in a text box.
+func TestTextBoxChangesInHWP(t *testing.T) {
+	dir := t.TempDir()
+	in, spec, edited, out := filepath.Join(dir, "in.hwpx"), filepath.Join(dir, "s.json"), filepath.Join(dir, "e.hwpx"), filepath.Join(dir, "o.hwp")
+	insertRuns(t, sampleHWPX, in, `<hp:run charPrIDRef="0"><hp:rect id="7001" zOrder="1" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" groupLevel="0" instid="7001" ratio="0">`+
+		`<hp:offset x="0" y="0"/><hp:orgSz width="20000" height="4000"/><hp:curSz width="20000" height="4000"/>`+
+		`<hp:drawText lastWidth="20000" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>상자 글</hp:t></hp:run></hp:p></hp:subList></hp:drawText>`+
+		`<hc:pt0 x="0" y="0"/><hc:pt1 x="20000" y="0"/><hc:pt2 x="20000" y="4000"/><hc:pt3 x="0" y="4000"/>`+
+		`<hp:sz width="20000" widthRelTo="ABSOLUTE" height="4000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" vertRelTo="PAPER" horzRelTo="PAPER" vertAlign="TOP" horzAlign="LEFT" vertOffset="7200" horzOffset="7200"/></hp:rect></hp:run>`)
+	text, _ := runOK(t, "text", in)
+	loc, _, ok := strings.Cut(text[:strings.Index(text, "상자 글")], "#box")
+	if !ok {
+		t.Fatalf("no text box in %q", text)
+	}
+	loc = loc[strings.LastIndex(loc, "\n")+1:] + "#box"
+	if err := os.WriteFile(spec, []byte(`{"ops":[{"op":"replace","loc":"`+loc+`","find":"상자","with":"네모"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "apply", "-spec", spec, "-author", "A", "-o", edited, in)
+	runOK(t, "convert", "-o", out, edited)
+	for view, want := range map[string]string{"accepted": "네모 글", "original": "상자 글", "markup": "[-상자-][+네모+] 글"} {
+		if got, _ := runOK(t, "text", "-view", view, out); !strings.Contains(got, loc+"\t"+want+"\n") {
+			t.Errorf("%s: %q not in\n%s", view, want, got)
+		}
+	}
+}

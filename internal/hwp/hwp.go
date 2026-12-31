@@ -202,6 +202,7 @@ func Parse(ra io.ReaderAt) (*model.Document, error) {
 		tree := buildTree(recs)
 		w.section(i, tree)
 		changeMarks(tree, func(r trackRange) {
+			doc.Tracked = true // also when they are in text boxes or notes alone
 			sum.TrackChanges++
 			author, date := changes.origin(r.id)
 			tally.Add(author, date, r.change == model.Deleted)
