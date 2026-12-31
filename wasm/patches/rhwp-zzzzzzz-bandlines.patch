@@ -1,0 +1,691 @@
+# rhwp text around boxes for why-hwp: lines around a box, and after edits above one, where
+# Hancom Office lays them.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzzz-changes.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# The lines of a paragraph with a top-and-bottom box or picture of its own are drawn at their
+# stored positions, those of others follow the flow. rhwp works the positions out again when a
+# paragraph above has no stored lines, as after an edit. It counted a table by the height the
+# file declares, not by the rows and lines put into it, dropped the room of the box itself, and
+# kept the room of text taken out. The box and its text then stood over or away from the rest.
+# The flow after a box counted its room a second time where the stored lines already leave it
+# between two lines or below another box, and left out its top margin.
+--- a/src/document_core/commands/document/stale_table_heights.rs
++++ b/src/document_core/commands/document/stale_table_heights.rs
+@@ -43,0 +44 @@
++                let band_follows = band_line_follows(&section.paragraphs, index);
+@@ -49,2 +50,7 @@
+-                    let Some(removed) = refresh_height(table, &measurer, &self.styles, self.dpi)
+-                    else {
++                    let removed = refresh_height(table, &measurer, &self.styles, self.dpi)
++                        .or_else(|| {
++                            band_follows
++                                .then(|| grow_height(table, &measurer, &self.styles, self.dpi))
++                                .flatten()
++                        });
++                    let Some(removed) = removed else {
+@@ -106,0 +113,42 @@
++}
++
++/// why-hwp: raises the height of a table that is drawn taller than it declares, which happens when a
++/// tool put text or rows into it, and returns the amount as a negative number.
++fn grow_height(
++    table: &mut Table,
++    measurer: &HeightMeasurer,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++) -> Option<i32> {
++    let declared = i32::try_from(table.common.height).ok()?;
++    if table.common.treat_as_char
++        || table.common.size_protect
++        || table.common.text_wrap != TextWrap::TopAndBottom
++        || !cell_lines_partly_dropped(table)
++    {
++        return None;
++    }
++    let measured = measurer.measure_table(table, 0, 0, styles);
++    let drawn = px_to_hwpunit(*measured.cumulative_heights.last()?, dpi)
++        .saturating_add(table.outer_cell_spacing_hu());
++    let grown = drawn - declared;
++    if grown <= SAME_POSITION_HU {
++        return None;
++    }
++    table.sync_ctrl_height(drawn as u32);
++    Some(-grown)
++}
++
++/// why-hwp: whether a paragraph after `anchor` and on its page has a top-and-bottom shape or picture
++/// of its own. Its lines are drawn at their stored positions; those of others follow the flow.
++fn band_line_follows(paragraphs: &[Paragraph], anchor: usize) -> bool {
++    if !paragraphs[anchor]
++        .controls
++        .iter()
++        .any(|control| matches!(control, Control::Table(_)))
++    {
++        return false;
++    }
++    crate::document_core::commands::why_hwp_box_growth::band_follows(&paragraphs[anchor + 1..])
++        .first()
++        .is_some_and(|follows| *follows)
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -1525,0 +1526,3 @@
++                // why-hwp: whether the lines of a paragraph after this one on the page are drawn at
++                // these positions, below a shape or picture of their own.
++                let band_follows = super::why_hwp_box_growth::band_follows(&section.paragraphs);
+@@ -1780,0 +1784 @@
++                    let continues_ladder = running_vpos == accumulated_vpos;
+@@ -1807,0 +1812,11 @@
++                    // why-hwp: the room above the first stored line that the paragraph's own box takes.
++                    let mut own_room = 0;
++                    if continues_ladder && !was_reflowed {
++                        own_room = super::why_hwp_box_growth::stored_own_room(
++                            para,
++                            orig_span[pi].map(|(first, _)| first),
++                            pi.checked_sub(1).and_then(|prev| orig_span[prev]).map(|(_, end)| end),
++                            dpi,
++                        );
++                        running_vpos = running_vpos.max(accumulated_vpos.saturating_add(own_room));
++                    }
+@@ -1816 +1831,5 @@
+-                        if original_first >= source_end {
++                        // why-hwp: nor the room of text that was taken out or got shorter, which the
++                        // flow does not keep, where the lines below a box would keep it.
++                        let stale = band_follows[pi]
++                            && pi.checked_sub(1).is_some_and(|prev| orig_span[prev].is_none());
++                        if original_first >= source_end && !stale {
+@@ -1833 +1852,2 @@
+-                        && crate::renderer::float_placement::owns_embedded_float_bands(para, dpi);
++                        && (crate::renderer::float_placement::owns_embedded_float_bands(para, dpi)
++                            || super::why_hwp_box_growth::lines_jump_own_box(para, dpi));
+@@ -1927 +1947 @@
+-                        if owns_float_bands {
++                        if owns_float_bands || own_room > 0 {
+@@ -1970,0 +1991,17 @@
++                            // why-hwp: an empty line of a box is inside its room.
++                            Control::Shape(s)
++                                if !was_reflowed
++                                    && band_follows.get(pi + 1) == Some(&true)
++                                    && crate::renderer::float_placement::is_para_topbottom_float(
++                                        s.common(),
++                                    )
++                                    && !super::why_hwp_box_growth::has_text(para) =>
++                            {
++                                (
++                                    s.common().height as i32,
++                                    s.common().vertical_offset as i32,
++                                    s.common().margin.top as i32,
++                                    s.common().margin.bottom as i32,
++                                    s.common().vert_rel_to,
++                                )
++                            }
+@@ -2037 +2074,6 @@
+-                                inner_vpos += obj_total - seg_lh_total;
++                                // why-hwp: text nobody stored lines of goes below the object.
++                                let below = was_reflowed
++                                    && band_follows.get(pi + 1) == Some(&true)
++                                    && matches!(ctrl, Control::Picture(_))
++                                    && super::why_hwp_box_growth::has_text(para);
++                                inner_vpos += obj_total - if below { 0 } else { seg_lh_total };
+@@ -2560,0 +2603,5 @@
++                        let rooms = super::why_hwp_box_growth::own_rooms(
++                            &section.paragraphs,
++                            range.end,
++                            dpi,
++                        );
+@@ -2568,0 +2616,5 @@
++                        );
++                        super::why_hwp_box_growth::restore_own_rooms(
++                            &mut section.paragraphs,
++                            range.end,
++                            &rooms,
+--- a/src/document_core/commands/why_hwp_box_growth.rs
++++ b/src/document_core/commands/why_hwp_box_growth.rs
+@@ -25,2 +25,5 @@
+-            let bands: Vec<Option<CommonObjAttr>> =
+-                section.paragraphs.iter().map(band_box).collect();
++            let bands: Vec<Option<(CommonObjAttr, i32)>> = section
++                .paragraphs
++                .iter()
++                .map(|para| Some((band_box(para)?, saved_height(para))))
++                .collect();
+@@ -29,2 +32,8 @@
+-                if let Some(before) = before {
+-                    move_stored_lines(&mut section.paragraphs, index, before, self.dpi);
++                if let Some((before, saved)) = before {
++                    grown |= move_stored_lines(
++                        &mut section.paragraphs,
++                        index,
++                        before,
++                        *saved,
++                        self.dpi,
++                    );
+@@ -51,0 +61,20 @@
++/// 한/글이 늘려서 저장했고 그 뒤 글을 고친 글상자의 저장된 높이. 아니면 0.
++fn saved_height(para: &Paragraph) -> i32 {
++    para.controls
++        .iter()
++        .find_map(|control| match control {
++            Control::Shape(shape) if is_para_topbottom_float(shape.common()) => Some(shape),
++            _ => None,
++        })
++        .and_then(|shape| {
++            let ShapeObject::Rectangle(rect) = shape.as_ref() else {
++                return None;
++            };
++            let attr = &rect.drawing.shape_attr;
++            let text_box = rect.drawing.text_box.as_ref()?;
++            (!attr.current_height_was_zero && text_box.paragraphs.iter().any(lines_not_saved))
++                .then_some(attr.current_height as i32)
++        })
++        .unwrap_or(0)
++}
++
+@@ -53,2 +82,9 @@
+-/// 늘어난 높이가 이미 든 저장 줄(한/글이 늘려서 저장한 파일)은 그대로 둔다.
+-fn move_stored_lines(paragraphs: &mut [Paragraph], index: usize, before: &CommonObjAttr, dpi: f64) {
++/// 늘어난 높이가 이미 든 저장 줄(한/글이 늘려서 저장한 파일)은 그대로 두고, 그 뒤 글이 줄어
++/// 글상자가 저장된 높이 `saved` 보다 낮아졌으면 그만큼 올린다. 옮겼으면 true.
++fn move_stored_lines(
++    paragraphs: &mut [Paragraph],
++    index: usize,
++    before: &CommonObjAttr,
++    saved: i32,
++    dpi: f64,
++) -> bool {
+@@ -56 +92 @@
+-        return;
++        return false;
+@@ -58,3 +94,2 @@
+-    let by = after.height as i32 - before.height as i32;
+-    let held = |common: &CommonObjAttr| {
+-        let height = hwpunit_to_px(common.height as i32, dpi);
++    let held = |common: &CommonObjAttr, height: i32| {
++        let height = hwpunit_to_px(height, dpi);
+@@ -63,2 +98,11 @@
+-    if by <= 0 || held(&after) || !held(before) {
+-        return;
++    let height = after.height as i32;
++    let declared = before.height as i32;
++    let by = if saved > declared && held(before, saved) {
++        height - saved
++    } else if height > declared && !held(&after, height) && held(before, declared) {
++        height - declared
++    } else {
++        0
++    };
++    if by == 0 {
++        return false;
+@@ -70 +114 @@
+-                return; // 다음 쪽
++                return true; // 다음 쪽
+@@ -74,0 +119,136 @@
++    }
++    true
++}
++
++/// For every paragraph, whether it or a later one on its page has a top-and-bottom shape or picture
++/// of its own. A page ends where the stored positions start again.
++pub(super) fn band_follows(paragraphs: &[Paragraph]) -> Vec<bool> {
++    let mut follows = vec![false; paragraphs.len()];
++    let (mut found, mut next) = (false, i32::MAX);
++    for (index, para) in paragraphs.iter().enumerate().rev() {
++        if let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) {
++            if !lines_not_saved(para) {
++                found &= last.vertical_pos <= next;
++                next = first.vertical_pos;
++            }
++        }
++        found |= para.controls.iter().any(|control| match control {
++            Control::Shape(shape) => is_para_topbottom_float(shape.common()),
++            Control::Picture(picture) => is_para_topbottom_float(&picture.common),
++            _ => false,
++        });
++        follows[index] = found;
++    }
++    follows
++}
++
++/// Whether the stored lines of `para` go around its own box, some above it and some below.
++pub(super) fn lines_jump_own_box(para: &Paragraph, dpi: f64) -> bool {
++    band_box(para).is_some_and(|common| {
++        let height = hwpunit_to_px(common.height as i32, dpi);
++        crate::renderer::stored_lines_jump_own_shape(para, &common, height, dpi)
++    })
++}
++
++/// For the paragraphs from `from` on, the room their own box or picture has above their first line.
++pub(super) fn own_rooms(paragraphs: &[Paragraph], from: usize, dpi: f64) -> Vec<i32> {
++    (from..paragraphs.len())
++        .map(|index| {
++            let para = &paragraphs[index];
++            let first = para.line_segs.first().map(|line| line.vertical_pos);
++            let room = stored_own_room(para, first, None, dpi);
++            let left = first.zip(index.checked_sub(1).and_then(|prev| line_end(&paragraphs[prev])));
++            if left.is_some_and(|(first, end)| first - end >= room) {
++                room
++            } else {
++                0
++            }
++        })
++        .collect()
++}
++
++/// Puts back the rooms [`own_rooms`] found that the lines laid again since then no longer leave.
++pub(super) fn restore_own_rooms(paragraphs: &mut [Paragraph], from: usize, rooms: &[i32]) {
++    let mut by = 0;
++    let mut end = from.checked_sub(1).and_then(|prev| line_end(&paragraphs[prev]));
++    for (para, room) in paragraphs[from..].iter_mut().zip(rooms) {
++        let Some(first) = para.line_segs.first().map(|line| line.vertical_pos) else {
++            continue;
++        };
++        let left = end.map_or(0, |end| first - end);
++        if left < 0 {
++            return; // the next page
++        }
++        by += (room - left).max(0);
++        end = line_end(para);
++        for line in &mut para.line_segs {
++            line.vertical_pos = line.vertical_pos.saturating_add(by);
++        }
++    }
++}
++
++fn line_end(para: &Paragraph) -> Option<i32> {
++    para.line_segs
++        .last()
++        .map(|line| line.vertical_pos + line.line_height + line.line_spacing.max(0))
++}
++
++/// Whether `para` has text besides the characters that stand for objects.
++pub(super) fn has_text(para: &Paragraph) -> bool {
++    para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}')
++}
++
++/// How far the first stored line of `para` stands below the end of the paragraph before it, `end`,
++/// when that room holds the paragraph's own top-and-bottom box; 0 when it does not. Where the
++/// paragraph before has no stored end, the room is what the box takes.
++pub(super) fn stored_own_room(
++    para: &Paragraph,
++    first: Option<i32>,
++    end: Option<i32>,
++    dpi: f64,
++) -> i32 {
++    use crate::renderer::composer::{captioned_shape_height_px, shape_caption_for_layout};
++    use crate::renderer::float_placement::{signed_hwpunit, topbottom_shape_top_margin_hu};
++    let mut bands = para.controls.iter().filter_map(|control| match control {
++        Control::Shape(shape) if is_para_topbottom_float(shape.common()) => Some(shape.common()),
++        Control::Picture(picture)
++            if is_para_topbottom_float(&picture.common) && has_text(para) =>
++        {
++            Some(&picture.common)
++        }
++        _ => None,
++    });
++    let (Some(first), Some(common), None) = (first, bands.next(), bands.next()) else {
++        return 0;
++    };
++    let height = para
++        .controls
++        .iter()
++        .find_map(|control| match control {
++            Control::Shape(shape) if is_para_topbottom_float(shape.common()) => {
++                Some(captioned_shape_height_px(
++                    hwpunit_to_px(common.height as i32, dpi),
++                    &shape_caption_for_layout(shape),
++                    dpi,
++                ))
++            }
++            _ => None,
++        })
++        .map_or(common.height as i32, |height| px_to_hwpunit(height, dpi));
++    let offset = signed_hwpunit(common.vertical_offset).max(0);
++    let band = offset.saturating_add(height);
++    match end {
++        Some(end) => {
++            let room = first.saturating_sub(end);
++            let tolerance = px_to_hwpunit(8.0, dpi);
++            if room >= band.saturating_sub(tolerance) {
++                room
++            } else {
++                0
++            }
++        }
++        // A line that fits above the box stays there.
++        None if offset < para.line_segs.first().map_or(0, |line| line.line_height) => band
++            .saturating_add(topbottom_shape_top_margin_hu(common))
++            .saturating_add(i32::from(common.margin.bottom)),
++        None => 0,
+--- a/src/renderer/height_cursor.rs
++++ b/src/renderer/height_cursor.rs
+@@ -412,0 +413,14 @@
++/// why-hwp: the room of the only object of `para`, a table that takes whole lines.
++fn own_table_room_hu(para: &Paragraph) -> Option<i32> {
++    use crate::renderer::float_placement::{is_para_topbottom_float, signed_hwpunit};
++    let [crate::model::control::Control::Table(table)] = para.controls.as_slice() else {
++        return None;
++    };
++    is_para_topbottom_float(&table.common).then(|| {
++        signed_hwpunit(table.common.vertical_offset)
++            .saturating_add(i32::from(table.outer_margin_top))
++            .saturating_add(table.common.height as i32)
++            .saturating_add(i32::from(table.outer_margin_bottom))
++    })
++}
++
+@@ -3129,0 +3144,14 @@
++            // why-hwp: a gap that is the room of the table the paragraph before holds, as it is
++            // now, is not one of old text: the lines after it keep their base.
++            let table_room = paragraphs
++                .get(item_para)
++                .and_then(|current| current.line_segs.first())
++                .zip(prev_para.line_segs.first())
++                .is_some_and(|(line, host)| {
++                    own_table_room_hu(prev_para).is_some_and(|room| {
++                        (line.vertical_pos - host.vertical_pos - room).abs() <= 2
++                    })
++                });
++            if table_room {
++                return y_offset;
++            }
+--- a/src/renderer/layout/paragraph_layout.rs
++++ b/src/renderer/layout/paragraph_layout.rs
+@@ -7260 +7260,14 @@
+-                        Some((0, col_area.y))
++                        //
++                        // why-hwp: positions of lines nobody stored are estimates from the heights
++                        // the objects above declare. Where the flow drew those taller or shorter,
++                        // the lines go on from the flow.
++                        let first = range[0].vertical_pos;
++                        let estimated = col_area.y + hwpunit_to_px(first, self.dpi);
++                        if crate::renderer::para_has_no_stored_line_segs(p)
++                            && !p.layout_float_band
++                            && (estimated - y).abs() >= 1.0
++                        {
++                            Some((first, y))
++                        } else {
++                            Some((0, col_area.y))
++                        }
+--- a/src/renderer/layout/shape_item.inc.rs
++++ b/src/renderer/layout/shape_item.inc.rs
+@@ -95,3 +95,3 @@
+-    /// why-hwp: lines nobody stored are drawn from the top of the paragraph, where a
+-    /// top-and-bottom shape without an offset stands too. Its room is already in the flow;
+-    /// move the lines below the shape, as Hancom Office lays them.
++    /// why-hwp: lines nobody stored are drawn from the top of the paragraph, `start`, through the
++    /// place of a top-and-bottom shape. Its room is already in the flow; move the lines that
++    /// touch it, and those after them, below the shape, as Hancom Office lays them.
+@@ -105 +105,2 @@
+-        by: f64,
++        start: f64,
++        height: f64,
+@@ -124,5 +125,4 @@
+-        if by <= 0.0
+-            || !crate::renderer::para_has_no_stored_line_segs(para)
+-            || self
+-                .only_band_of_text(para, control_index)
+-                .is_none_or(|common| common.vertical_offset != 0)
++        let Some(common) = self.only_band_of_text(para, control_index) else {
++            return;
++        };
++        if !crate::renderer::para_has_no_stored_line_segs(para)
+@@ -134,0 +135,4 @@
++        let offset = crate::renderer::float_placement::signed_hwpunit(common.vertical_offset);
++        let top = start + hwpunit_to_px(offset, self.dpi).max(0.0);
++        let bottom = top + height;
++        let mut by = 0.0;
+@@ -136 +140,6 @@
+-            Self::translate_subtree_y(node, by);
++            if by == 0.0 && node.bbox.y + node.bbox.height > top + 0.5 {
++                by = (bottom - node.bbox.y).max(0.0);
++            }
++            if by > 0.0 {
++                Self::translate_subtree_y(node, by);
++            }
+@@ -482,2 +491,14 @@
+-                                        hwpunit_to_px((line - prev_end - band).abs(), self.dpi)
+-                                            <= 0.5
++                                        // why-hwp: a line nobody stored goes below the picture
++                                        // with both margins, from the end of the line before.
++                                        let unstored = crate::renderer::para_has_no_stored_line_segs(para)
++                                            && paragraphs[para_index - 1].line_segs.last().is_some_and(|last| {
++                                                let end = last
++                                                    .vertical_pos
++                                                    .saturating_add(last.line_height)
++                                                    .saturating_add(last.line_spacing.max(0));
++                                                let room = band.saturating_add(i32::from(pic.common.margin.top));
++                                                hwpunit_to_px((line - end - room).abs(), self.dpi) <= 0.5
++                                            });
++                                        unstored
++                                            || hwpunit_to_px((line - prev_end - band).abs(), self.dpi)
++                                                <= 0.5
+@@ -1075,11 +1096,54 @@
+-                        // why-hwp: 저장 gap 에 이미 든 도형은 흐름을 더 밀지 않는다(조판과 같은 답).
+-                        let in_stored_gap = self.shape_origin_in_stored_gap(
+-                            &col_node.children,
+-                            page_content.section_index,
+-                            paragraphs,
+-                            para_index,
+-                            control_index,
+-                            para_start_y.get(&para_index).copied(),
+-                        );
+-                        if in_stored_gap.is_none() {
+-                            result_y = result_y.max(occupied_bottom);
++                        let shape_caption_free = !matches!(shape.as_ref(), ShapeObject::Ole(_))
++                            && super::composer::shape_caption_for_layout(shape).is_none();
++                        // why-hwp: 저장 줄이 이미 비워 둔 도형은 흐름을 더 밀지 않는다(조판과 같은 답).
++                        let room_left = shape_caption_free
++                            && crate::renderer::stored_lines_leave_own_shape_room(
++                                paragraphs, para_index, common, shape_h, self.dpi,
++                            )
++                            && picture_footnote::emitted_text_line_top(
++                                &col_node.children,
++                                page_content.section_index,
++                                para_index,
++                                0,
++                            )
++                            .is_some_and(|top| {
++                                // Lines nobody stored can be drawn away from their positions.
++                                let offset =
++                                    super::float_placement::signed_hwpunit(common.vertical_offset);
++                                let below = hwpunit_to_px(offset.max(0), self.dpi)
++                                    + margin_top
++                                    + shape_h
++                                    + margin_bottom;
++                                !crate::renderer::para_has_no_stored_line_segs(para)
++                                    || para_start_y
++                                        .get(&para_index)
++                                        .is_none_or(|start| top >= start + below - 1.0)
++                            });
++                        // An empty line of the paragraph is inside the room the shape takes.
++                        let start = para_start_y.get(&para_index).copied().filter(|_| {
++                            shape_caption_free
++                                && para.source_line_seg_vertical_pos.is_some()
++                                && !crate::renderer::para_has_no_stored_line_segs(para)
++                                && !para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}')
++                        });
++                        if let Some(start) = start {
++                            let offset =
++                                super::float_placement::signed_hwpunit(common.vertical_offset);
++                            result_y = result_y.max(
++                                start
++                                    + hwpunit_to_px(offset.max(0), self.dpi)
++                                    + margin_top
++                                    + shape_h
++                                    + margin_bottom,
++                            );
++                        } else if !room_left {
++                            result_y = result_y.max(
++                                shape_caption_free
++                                    .then(|| {
++                                        crate::renderer::unstored_band_advance_px(
++                                            para, common, shape_h, self.dpi,
++                                        )
++                                    })
++                                    .flatten()
++                                    .map_or(occupied_bottom, |advance| y_offset + advance),
++                            );
+@@ -1092 +1156,2 @@
+-                                result_y - y_offset,
++                                para_start_y.get(&para_index).copied().unwrap_or(y_offset),
++                                margin_top + shape_h + margin_bottom,
+@@ -1093,0 +1159,15 @@
++                        } else if let (Some(top), Some(first), Some(last)) = (
++                            picture_footnote::emitted_text_line_top(
++                                &col_node.children,
++                                page_content.section_index,
++                                para_index,
++                                0,
++                            ),
++                            para.line_segs.first(),
++                            para.line_segs.last(),
++                        ) {
++                            // The lines were drawn at their stored places; go on below them.
++                            let end = (last.vertical_pos - first.vertical_pos)
++                                .saturating_add(last.line_height)
++                                .saturating_add(last.line_spacing.max(0));
++                            result_y = result_y.max(top + hwpunit_to_px(end, self.dpi));
+--- a/src/renderer/mod.rs
++++ b/src/renderer/mod.rs
+@@ -5263,0 +5264,2 @@
++    // why-hwp: the object of the paragraph before can stand above its lines too, not below.
++    let prev_end = stored_end_below_own_band(paragraphs, para_index, common, dpi).unwrap_or(prev_end);
+@@ -5271,0 +5274,118 @@
++}
++
++/// why-hwp: where the lines of the paragraph before `para_index` end, when the room from there to
++/// the first line of this one is what `common`, its own object, takes, and the paragraph before
++/// has its own object above its lines as well.
++fn stored_end_below_own_band(
++    paragraphs: &[crate::model::paragraph::Paragraph],
++    para_index: usize,
++    common: &crate::model::shape::CommonObjAttr,
++    dpi: f64,
++) -> Option<i32> {
++    use crate::renderer::float_placement::{
++        is_para_topbottom_float, signed_hwpunit, topbottom_shape_top_margin_hu,
++    };
++    let prev_index = para_index.checked_sub(1)?;
++    let prev = paragraphs.get(prev_index)?;
++    let last = prev.line_segs.last()?;
++    let end = last
++        .vertical_pos
++        .saturating_add(last.line_height)
++        .saturating_add(last.line_spacing.max(0));
++    let room = paragraphs.get(para_index)?.line_segs.first()?.vertical_pos.saturating_sub(end);
++    let own = signed_hwpunit(common.vertical_offset)
++        .max(0)
++        .saturating_add(topbottom_shape_top_margin_hu(common))
++        .saturating_add(common.height as i32)
++        .saturating_add(i32::from(common.margin.bottom));
++    if hwpunit_to_px((room - own).abs(), dpi) > 2.0 {
++        return None;
++    }
++    let mut bands = prev.controls.iter().filter_map(|control| match control {
++        crate::model::control::Control::Picture(picture) => Some(&picture.common),
++        crate::model::control::Control::Shape(shape) => Some(shape.common()),
++        _ => None,
++    });
++    let band = bands.find(|common| is_para_topbottom_float(common))?;
++    stored_gap_holds_own_topbottom_object(
++        paragraphs,
++        prev_index,
++        band,
++        hwpunit_to_px(band.height as i32, dpi),
++        dpi,
++    )
++    .then_some(end)
++}
++
++/// why-hwp: whether the stored lines of a paragraph leave the room of its own top-and-bottom shape,
++/// before the first line or between two of them, so that the flow has it already.
++pub(crate) fn stored_lines_leave_own_shape_room(
++    paragraphs: &[crate::model::paragraph::Paragraph],
++    para_index: usize,
++    common: &crate::model::shape::CommonObjAttr,
++    object_height_px: f64,
++    dpi: f64,
++) -> bool {
++    let Some(para) = paragraphs.get(para_index) else {
++        return false;
++    };
++    stored_gap_holds_own_topbottom_object(paragraphs, para_index, common, object_height_px, dpi)
++        || stored_lines_jump_own_shape(para, common, object_height_px, dpi)
++}
++
++/// why-hwp: whether the room of the paragraph's own top-and-bottom shape is between two of its
++/// stored lines.
++pub(crate) fn stored_lines_jump_own_shape(
++    para: &crate::model::paragraph::Paragraph,
++    common: &crate::model::shape::CommonObjAttr,
++    object_height_px: f64,
++    dpi: f64,
++) -> bool {
++    let offset = crate::renderer::float_placement::signed_hwpunit(common.vertical_offset);
++    !para_has_no_stored_line_segs(para)
++        && para.line_segs.windows(2).any(|lines| {
++            let end = lines[0]
++                .vertical_pos
++                .saturating_add(lines[0].line_height)
++                .saturating_add(lines[0].line_spacing.max(0));
++            let top = para.line_segs[0].vertical_pos.saturating_add(offset);
++            top >= lines[0].vertical_pos
++                && lines[1].vertical_pos > top
++                && hwpunit_to_px(lines[1].vertical_pos.saturating_sub(end), dpi)
++                    >= object_height_px - 2.0
++        })
++}
++
++/// why-hwp: how far a top-and-bottom shape moves what comes after it, `height` with its caption, in
++/// a paragraph with no stored lines. The first line that would touch the shape goes below it, with
++/// the lines after it; when all are above, the line of the next paragraph does. None for stored
++/// lines, which leave the room themselves.
++pub(crate) fn unstored_band_advance_px(
++    para: &crate::model::paragraph::Paragraph,
++    common: &crate::model::shape::CommonObjAttr,
++    height: f64,
++    dpi: f64,
++) -> Option<f64> {
++    use crate::renderer::float_placement::{signed_hwpunit, topbottom_shape_top_margin_hu};
++    if !para_has_no_stored_line_segs(para) {
++        return None;
++    }
++    let room = height
++        + hwpunit_to_px(
++            topbottom_shape_top_margin_hu(common).saturating_add(i32::from(common.margin.bottom)),
++            dpi,
++        );
++    let top = hwpunit_to_px(signed_hwpunit(common.vertical_offset).max(0), dpi);
++    if !para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}') {
++        return Some(room);
++    }
++    let mut y = 0.0;
++    let mut last = 0.0;
++    for line in &para.line_segs {
++        last = hwpunit_to_px(line.line_height, dpi);
++        if y + last > top + 0.5 {
++            return Some((top + room - y).max(0.0));
++        }
++        y += hwpunit_to_px(line.line_height.saturating_add(line.line_spacing.max(0)), dpi);
++    }
++    Some(if y + last > top + 0.5 { (top + room - y).max(0.0) } else { room })
+--- a/src/renderer/typeset/section/controls.rs
++++ b/src/renderer/typeset/section/controls.rs
+@@ -886 +886,11 @@
+-                                let mb = hwpunit_to_px(cm.margin.bottom as i32, self.dpi);
++                                let mb = (!matches!(s.as_ref(), crate::model::shape::ShapeObject::Ole(_))
++                                    && crate::renderer::composer::shape_caption_for_layout(s)
++                                        .is_none())
++                                .then(|| {
++                                    crate::renderer::unstored_band_advance_px(para, cm, h, self.dpi)
++                                })
++                                .flatten()
++                                .map_or_else(
++                                    || hwpunit_to_px(cm.margin.bottom as i32, self.dpi),
++                                    |advance| advance - h,
++                                );
+@@ -921 +931 @@
+-                                    crate::renderer::stored_gap_holds_own_topbottom_object(
++                                    crate::renderer::stored_lines_leave_own_shape_room(

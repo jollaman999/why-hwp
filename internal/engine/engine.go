@@ -495,6 +495,7 @@ func (e *engine) run(ctx context.Context, args []string, mounts []mount) ([]byte
 		mod.Close(context.Background())
 	}
 	if err == nil {
+		warnLeftOut(ctx, stderr.String())
 		return stdout.Bytes(), nil
 	}
 	msg := lastLine(stderr.String())
@@ -502,6 +503,7 @@ func (e *engine) run(ctx context.Context, args []string, mounts []mount) ([]byte
 	if errors.As(err, &exit) {
 		switch exit.ExitCode() {
 		case exitOK:
+			warnLeftOut(ctx, stderr.String())
 			return stdout.Bytes(), nil
 		case exitFail:
 			if msg == "" {
@@ -517,6 +519,22 @@ func (e *engine) run(ctx context.Context, args []string, mounts []mount) ([]byte
 		return nil, fmt.Errorf("engine %s: %v: %s", sub, err, msg)
 	}
 	return nil, fmt.Errorf("engine %s: %w", sub, err)
+}
+
+// warnLeftOut passes what the module says on stderr about pictures and links
+// it left out to Warn, each line once. Fonts are reported by missingFonts.
+func warnLeftOut(ctx context.Context, stderr string) {
+	if ctx.Err() != nil {
+		return // nobody waits for this run any more
+	}
+	seen := map[string]bool{}
+	for line := range strings.Lines(stderr) {
+		msg, ok := strings.CutPrefix(strings.TrimSpace(line), "why-hwp-engine: warning: ")
+		if ok && !strings.Contains(msg, "font") && !seen[msg] {
+			seen[msg] = true
+			Warn(msg)
+		}
+	}
 }
 
 // lastLine returns the last non-blank line of s, trimmed.

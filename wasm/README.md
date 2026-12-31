@@ -610,6 +610,43 @@ paragraph, under the box; they are moved below it when they are drawn. Boxes
 from a file with and without stored lines are now at the heights and the text
 at the places Hancom Office 2024 prints them.
 
+## Text around boxes patch
+
+`patches/rhwp-zzzzzzz-bandlines.patch` is about the paragraphs around a box or
+picture that takes the room of whole lines. rhwp draws the lines of such a
+paragraph at their stored positions and lets those of other paragraphs follow
+the flow. When a paragraph above has no stored lines, as after an edit, it
+works out the positions of the lines below again, and three things went wrong:
+
+- A table counted with the height in the file, not with the rows and text a
+  tool has put into it since.
+- The room of the box itself, which the first stored line below it leaves, was
+  dropped.
+- The room of text that was taken out or got shorter was kept.
+
+The box and its text then stood over the paragraph before or a gap below it.
+Three more concern files nobody edited: the room of a box was added to the flow
+again when the stored lines leave it between two lines of the paragraph, or
+when the paragraph before has a picture above its text, and a box in a
+paragraph without stored lines did not count its top margin. The page breaks of
+the 2342 sample documents of rhwp stay the same.
+
+Hancom Office 2024 printed more than 40 documents made for this, with rows and paragraphs
+added, deleted, made longer and shorter, and with boxes at different offsets.
+Every line is now within 1.5 points of its print. It takes no position from the
+stored lines that are left after an edit, so `TestRenderEditedAroundBox` in
+`internal/engine` compares an edited document with the same one without any.
+
+## Left-out parts patch
+
+`patches/rhwp-zzzzzzz-leftout.patch` keeps two things from failing the PDF of a
+whole document: a picture whose data is broken, and a link on turned, vertical
+or overlapping text, for which rhwp has no area to click. The picture is left
+out, as in PNG output, and the text of the link is drawn without the link. The
+engine says so on stderr, and `warnLeftOut` in `internal/engine` passes that on
+as a warning. Of the 2342 sample documents of rhwp, 30 gave no PDF for one of
+these reasons.
+
 ## Proofreading mark patch
 
 `patches/rhwp-zzz-proofmarks.patch` is the source part of rhwp pull request

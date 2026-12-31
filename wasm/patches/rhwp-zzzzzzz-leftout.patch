@@ -1,0 +1,37 @@
+# rhwp PDF output for why-hwp: a picture that cannot be read, or a link on turned, vertical or
+# overlapping text, no longer fails the PDF of the whole document.
+# Base: rhwp d29161a12 (v0.9.3) after the source edits in wasm/patch-rhwp.sh and every
+# earlier wasm/patches/*.patch in name order; apply this after
+# rhwp-zzzzzzz-bandlines.patch.
+# Zero-context diff (apply with git apply --unidiff-zero).
+#
+# The picture is left out, as in PNG output, and the text of the link is drawn without the
+# link. A line on stderr says so.
+--- a/src/document_core/queries/hyperlink_geometry.rs
++++ b/src/document_core/queries/hyperlink_geometry.rs
+@@ -343 +343,5 @@
+-                                return Err(HwpError::RenderError("회전·세로쓰기·표시값 치환 링크의 출력 영역은 아직 지원하지 않습니다".into()));
++                                // The text is drawn all the same; only its link cannot be clicked.
++                                static WARNED: std::sync::Once = std::sync::Once::new();
++                                WARNED.call_once(|| {
++                                    eprintln!("why-hwp-engine: warning: a link on turned, vertical or overlapping text is left out, its text stays")
++                                });
+--- a/vendor/svg2pdf/src/render/image.rs
++++ b/vendor/svg2pdf/src/render/image.rs
+@@ -36 +36,2 @@
+-    let (image_name, image_size) = match kind {
++    let drawn = (|| -> Result<_> {
++        Ok(match kind {
+@@ -55,0 +57,12 @@
++        })
++    })();
++    // One broken picture does not stop the document: it is left out, as in PNG output.
++    let (image_name, image_size) = match drawn {
++        Err(InvalidImage) => {
++            static WARNED: std::sync::Once = std::sync::Once::new();
++            WARNED.call_once(|| {
++                eprintln!("why-hwp-engine: warning: a picture that cannot be read is left out")
++            });
++            return Ok(());
++        }
++        drawn => drawn?,
