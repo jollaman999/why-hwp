@@ -1168,8 +1168,12 @@ func (ed *editor) settleJoined(list []*para, was func(*para) hwpx.Deleted) error
 	return nil
 }
 
+var deleteTcRe = regexp.MustCompile(`:deleteEnd\s[^>]*\bTcId="(\d+)"`)
+
 // settleDeletes finishes the delete ops at the end of the list last is the
-// last paragraph of.
+// last paragraph of. Untracked, they take their paragraphs out with the
+// deleted break before a last paragraph the input has deleted; the break before
+// them is then deleted instead, as part of the same change.
 func (ed *editor) settleDeletes(s *section, last *para, was func(*para) hwpx.Deleted) error {
 	deleted := func(p *para) bool { return p.edit != nil && p.edit.owner == "delete" }
 	list := last.cont.paras
@@ -1185,7 +1189,10 @@ func (ed *editor) settleDeletes(s *section, last *para, was func(*para) hwpx.Del
 		if first == 0 && added == 0 {
 			return fmt.Errorf("%s to %s are all paragraphs of their %s; keep one and use set_text on it", list[0].loc, last.loc, contName(last.cont))
 		}
-		return nil
+		if deleted(last) || !was(last).All {
+			return nil
+		}
+		first = len(list)
 	}
 	any := false
 	for ; first > 0; first-- {
@@ -1209,6 +1216,15 @@ func (ed *editor) settleDeletes(s *section, last *para, was func(*para) hwpx.Del
 		return err
 	}
 	if !was(prev).Break {
+		if !ed.opt.Track {
+			m := deleteTcRe.FindSubmatch(s.raw[last.start:last.end])
+			if m == nil {
+				return nil
+			}
+			tc := ed.tcDel
+			defer func() { ed.tcDel = tc }()
+			ed.tcDel = atoi(m[1])
+		}
 		id := ed.mark()
 		if err := ed.placeEnd(prev, pe, ed.deleteBegin(s.pfx, id)+ed.deleteEnd(s.pfx, id, true)); err != nil {
 			return err

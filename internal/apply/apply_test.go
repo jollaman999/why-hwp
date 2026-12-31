@@ -1156,19 +1156,16 @@ func TestDeleteRandomOrder(t *testing.T) {
 func TestDeletedBefore(t *testing.T) {
 	src, lists := deleteDoc(t)
 	r := rand.New(rand.NewSource(2))
-	check := func(l deleteList, src []byte, name string, ops []Op, want string) {
+	sorted := func(s string) string {
+		list := strings.Split(s, "|")
+		sort.Strings(list)
+		return strings.Join(list, "|")
+	}
+	check := func(l deleteList, src []byte, name string, ops []Op, want, rejected string) {
 		t.Helper()
 		for _, track := range []bool{false, true} {
 			res := applyOps(t, src, track, ops...)
-			// Untracked, the deletion of the break before the deleted end of a
-			// list goes with its paragraph, and an empty one stays.
-			text := func(data []byte) string {
-				got := l.text(t, data, model.ViewAccepted)
-				if !track {
-					got = strings.TrimSuffix(strings.ReplaceAll(got, "||", "|"), "|")
-				}
-				return got
-			}
+			text := func(data []byte) string { return l.text(t, data, model.ViewAccepted) }
 			if got := text(res.Data); got != want {
 				t.Errorf("%s, %s, track=%v: %s, want %s", l.name, name, track, got, want)
 			}
@@ -1180,6 +1177,11 @@ func TestDeletedBefore(t *testing.T) {
 				t.Errorf("%s, %s, track=%v, accepted: %s, want %s", l.name, name, track, got, want)
 			}
 			if !track {
+				// The paragraphs the input had deleted are back, each on its own;
+				// new ones may be on the other side of them.
+				if got := l.text(t, res.Data, model.ViewOriginal); sorted(got) != sorted(rejected) {
+					t.Errorf("%s, %s, untracked, original view: %s, want %s", l.name, name, got, rejected)
+				}
 				continue
 			}
 			if got := l.text(t, res.Data, model.ViewOriginal); got != "A|B|C|D" {
@@ -1203,14 +1205,15 @@ func TestDeletedBefore(t *testing.T) {
 			continue
 		}
 		src := applyOps(t, src, true, first...).Data
-		var want []string
+		var want, rejected []string
 		for i := range gone {
 			var before, after []string
 			text := []string{string(rune('A' + i))}
+			back := text
 			if gone[i] {
 				text = nil
 			} else if i != keep && r.Intn(2) == 0 {
-				ops, text = append(ops, Op{Op: "delete", Loc: l.loc(i)}), nil
+				ops, text, back = append(ops, Op{Op: "delete", Loc: l.loc(i)}), nil, nil
 			}
 			for range r.Intn(3) {
 				s := strconv.Itoa(len(ops))
@@ -1223,6 +1226,7 @@ func TestDeletedBefore(t *testing.T) {
 				ops = append(ops, Op{Op: op, Loc: l.loc(i), Paras: []NewPara{{Text: s}}})
 			}
 			want = append(append(append(want, before...), text...), after...)
+			rejected = append(append(append(rejected, before...), back...), after...)
 		}
 		if len(ops) == 0 {
 			continue
@@ -1230,7 +1234,7 @@ func TestDeletedBefore(t *testing.T) {
 		for _, o := range ops {
 			name = append(name, o.Op+" "+o.Loc)
 		}
-		check(l, src, strings.Join(name, ", "), ops, strings.Join(want, "|"))
+		check(l, src, strings.Join(name, ", "), ops, strings.Join(want, "|"), strings.Join(rejected, "|"))
 	}
 }
 
