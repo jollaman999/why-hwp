@@ -16,6 +16,7 @@ type proof struct {
 	id      string
 	mark    model.ProofMark // Text is not set, see text
 	span    [2]int          // fieldBegin, or the hp:ctrl that holds only it
+	end     *fieldEnd       // nil when it has none
 	deleted bool
 }
 
@@ -208,12 +209,12 @@ func (s *section) fieldDeleted(id string) bool {
 // proofreading mark: removing p untracked would leave the other one alone.
 func (p *para) splitsProof() error {
 	for _, m := range p.proofs {
-		if end, ok := p.sc.ends[m.id]; ok && end.p != p && !m.deleted {
-			return fmt.Errorf("%s holds the start of a proofreading mark that ends in %s; untracked delete would break it (delete_proof_mark it first)", p.loc, end.p.loc)
+		if m.end != nil && m.end.p != p && !m.deleted {
+			return fmt.Errorf("%s holds the start of a proofreading mark that ends in %s; untracked delete would break it (delete_proof_mark it first)", p.loc, m.end.p.loc)
 		}
 	}
-	for _, id := range p.ends {
-		if m := p.sc.proofs[id]; m != nil && m.p != p && !m.deleted {
+	for _, m := range p.proofEnds {
+		if m.p != p && !m.deleted {
 			return fmt.Errorf("%s holds the end of a proofreading mark of %s; untracked delete would break it (delete_proof_mark it first)", p.loc, m.p.loc)
 		}
 	}
@@ -323,7 +324,7 @@ func (ed *editor) deleteProof(o *Op) error {
 		}
 		e.cut = append(e.cut, m.span)
 		e.dirty = true
-		if end, ok := m.p.sc.ends[m.id]; ok {
+		if end := m.end; end != nil {
 			if e, err = ed.edit(end.p); err != nil {
 				return err
 			}
@@ -339,8 +340,8 @@ func (ed *editor) deleteProof(o *Op) error {
 // proofText returns the text a mark of the input covers in its paragraph.
 func (ed *editor) proofText(m *proof) (string, error) {
 	stop := m.p.end
-	if end, ok := m.p.sc.ends[m.id]; ok && end.p == m.p {
-		stop = end.span[0]
+	if m.end != nil && m.end.p == m.p {
+		stop = m.end.span[0]
 	}
 	var b strings.Builder
 	for _, ts := range m.p.ts {

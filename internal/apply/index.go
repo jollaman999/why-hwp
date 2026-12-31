@@ -41,10 +41,14 @@ type scope struct {
 	ends   map[string]fieldEnd // field ends by the id of their fieldBegin
 	memos  map[string]*memo    // memos by the id of their fieldBegin
 	proofs map[string]*proof   // proofreading marks by the id of their fieldBegin
+
+	// open is the fields that have not ended by their id, the last one last:
+	// the proofreading mark, or nil for any other field.
+	open map[string][]*proof
 }
 
 func newScope() *scope {
-	return &scope{ends: map[string]fieldEnd{}, memos: map[string]*memo{}, proofs: map[string]*proof{}}
+	return &scope{ends: map[string]fieldEnd{}, memos: map[string]*memo{}, proofs: map[string]*proof{}, open: map[string][]*proof{}}
 }
 
 // table is one hp:tbl with the byte offsets insert_row patches: its start
@@ -118,6 +122,8 @@ type para struct {
 	memos  []*memo
 	proofs []*proof
 	ends   []string // ids of the fieldBegins whose fieldEnd is in it
+
+	proofEnds []*proof // proofreading marks that end in it
 
 	hasSecPr, hasTable, hasPic bool
 
@@ -572,8 +578,16 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 					return err
 				}
 				id := attr(t, "beginIDRef")
-				p.sc.ends[id] = fieldEnd{p: p, span: span()}
+				end := fieldEnd{p: p, span: span()}
+				p.sc.ends[id] = end
 				p.ends = append(p.ends, id)
+				if open := p.sc.open[id]; len(open) > 0 {
+					if m := open[len(open)-1]; m != nil {
+						m.end = &end
+						p.proofEnds = append(p.proofEnds, m)
+					}
+					p.sc.open[id] = open[:len(open)-1]
+				}
 				continue
 			case "run":
 				if depth == 0 {
@@ -642,6 +656,7 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 					}
 					p.memos = append(p.memos, m)
 					p.sc.memos[m.id] = m
+					p.sc.open[m.id] = append(p.sc.open[m.id], nil)
 					continue
 				}
 				if in == nil {
@@ -662,8 +677,11 @@ func (ix *indexer) para(loc string, start int, se xml.StartElement, cont *contai
 					}
 					p.proofs = append(p.proofs, m)
 					p.sc.proofs[m.id] = m
+					p.sc.open[m.id] = append(p.sc.open[m.id], m)
 					continue
 				}
+				id := attr(t, "id")
+				p.sc.open[id] = append(p.sc.open[id], nil)
 			case "pic":
 				p.hasPic = true
 				if in == nil {

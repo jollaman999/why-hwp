@@ -294,6 +294,24 @@ func TestTextBoxErrors(t *testing.T) {
 
 // Deleted marks: those of the body, of text boxes and tables in them, of
 // notes and of memos. An id used again in a box is another mark.
+// Marks with the same id, one after another, each keep their own end.
+func TestDeleteProofSameID(t *testing.T) {
+	src := withParas(t, xp(xproof("7", "가")), xp(xproof("7", "나")))
+	for _, track := range []bool{false, true} {
+		res := applyOps(t, src, track, Op{Op: "delete_proof_mark", All: true})
+		if sec := part(t, res.Data, "Contents/section0.xml"); strings.Contains(sec, `beginIDRef="7"`) || strings.Contains(sec, "PROOFREADING") {
+			t.Errorf("track=%v: all: marks left", track)
+		}
+		res = applyOps(t, src, track, Op{Op: "delete_proof_mark", Loc: "s0/p10"})
+		if x := paraXML(t, res.Data, "s0/p10"); strings.Contains(x, "field") {
+			t.Errorf("track=%v: s0/p10: %s", track, x)
+		}
+		if got, want := paraXML(t, res.Data, "s0/p11"), paraXML(t, src, "s0/p11"); got != want {
+			t.Errorf("track=%v: s0/p11: %s, want %s", track, got, want)
+		}
+	}
+}
+
 func TestDeleteProofEverywhere(t *testing.T) {
 	src := withParas(t,
 		xp(xproof("81", "본문"), xbox(xp(xproof("81", "상자"), xt(" 글")), xp(xtable(xp(xproof("82", "표")))))),
